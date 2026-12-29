@@ -104,6 +104,10 @@ ROOM_FURNITURE_HINTS: dict[str, str] = {
         "sleek walnut desk, tailored ergonomic accent chair, warm brass desk lamp, neatly styled minimal shelf, "
         "subtle neutral rug, small indoor plant"
     ),
+    "Car Parking": (
+        "clean, well-lit modern residential parking bay keeping pillars, walls, ceiling pipes, floor markings, "
+        "and driveway layout completely untouched"
+    ),
 }
 
 ARCHITECTURAL_RULES = (
@@ -701,7 +705,8 @@ def register_staging_routes(
             "- Dining Room: open space adjacent to kitchen with centered pendant/chandelier.",
             "- Balcony: outdoor railing, exterior flooring, open sky/view.",
             "- Study: very small nook/room with narrow window or built-in desk/shelf alcove.",
-            'Reply ONLY with raw JSON (no markdown): {"room_type":"Bedroom|Living Room|Kitchen|Bathroom|Dining Room|Balcony|Study","confidence":0-100,"reason":"one short architectural clue"}',
+            "- Car Parking: indoor/covered garage bay, concrete/epoxy parking floor, structural pillars, driveway, shutters, or parking lines.",
+            'Reply ONLY with raw JSON (no markdown): {"room_type":"Bedroom|Living Room|Kitchen|Bathroom|Dining Room|Balcony|Study|Car Parking","confidence":0-100,"reason":"one short architectural clue"}',
         ])
         status, data, raw = _http_json(
             "https://generativelanguage.googleapis.com/v1beta/interactions",
@@ -737,6 +742,8 @@ def register_staging_routes(
         match = next((r for r in ROOM_FURNITURE_HINTS if r.lower() in lower_cand), None)
         if not match and re.search(r"\b(master|guest|bed|suite|sleeping)\b", out_text, re.I):
             match = "Bedroom"
+        if not match and re.search(r"\b(parking|garage|carport|bay|driveway)\b", out_text, re.I):
+            match = "Car Parking"
         if not match:
             return {
                 "room_type": None,

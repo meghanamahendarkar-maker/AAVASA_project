@@ -39,6 +39,7 @@ export const ROOM_TYPES = [
   'Dining Room',
   'Balcony',
   'Study',
+  'Car Parking',
 ] as const;
 
 export const FURNISH_LEVELS = [
