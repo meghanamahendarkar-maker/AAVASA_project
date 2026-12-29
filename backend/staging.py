@@ -283,6 +283,8 @@ def _get_provider_config() -> dict[str, str]:
     return {
         "fal_key": os.environ.get("FAL_KEY", "").strip(),
         "replicate_token": os.environ.get("REPLICATE_API_TOKEN", "").strip(),
+        "cf_account_id": os.environ.get("CF_ACCOUNT_ID", "").strip(),
+        "cf_api_token": os.environ.get("CF_API_TOKEN", "").strip(),
         "gemini_key": os.environ.get("GEMINI_API_KEY", "").strip(),
         "colab_url": os.environ.get("COLAB_STAGING_URL", "").strip().rstrip("/"),
     }
@@ -290,27 +292,32 @@ def _get_provider_config() -> dict[str, str]:
 
 def staging_health_summary() -> dict[str, Any]:
     cfg = _get_provider_config()
+    has_cf = bool(cfg["cf_account_id"] and cfg["cf_api_token"])
     if cfg["fal_key"]:
         furnish_provider = "fal.ai FLUX.1 Kontext [pro] (24/7 Cloud)"
         furnish_mode = "fal"
     elif cfg["replicate_token"]:
         furnish_provider = "Replicate FLUX.1 Kontext [pro] (24/7 Cloud)"
         furnish_mode = "replicate"
+    elif has_cf:
+        furnish_provider = "Cloudflare Workers AI — FLUX.1 Schnell (24/7 Free, No Card)"
+        furnish_mode = "cloudflare"
     elif cfg["colab_url"]:
         furnish_provider = "AAVASA Colab T4 GPU (RealVisXL V5.0 + 1920px HD PNG)"
         furnish_mode = "colab"
     elif cfg["gemini_key"]:
-        furnish_provider = "Google Gemini Cloud (Nano Banana 2.1 — enable billing for images)"
-        furnish_mode = "gemini"
+        furnish_provider = "Add CF_ACCOUNT_ID + CF_API_TOKEN (free, no card) or FAL_KEY / billed Gemini"
+        furnish_mode = "none"
     else:
-        furnish_provider = "Manual Pair Photo (add FAL_KEY, REPLICATE_API_TOKEN, or billed GEMINI_API_KEY)"
+        furnish_provider = "Manual Pair Photo (add CF_ACCOUNT_ID + CF_API_TOKEN for 24/7 free AI)"
         furnish_mode = "none"
 
     return {
-        "configured": bool(cfg["fal_key"] or cfg["replicate_token"] or cfg["gemini_key"] or cfg["colab_url"]),
+        "configured": bool(cfg["fal_key"] or cfg["replicate_token"] or has_cf or cfg["colab_url"]),
         "furnish_mode": furnish_mode,
         "fal_configured": bool(cfg["fal_key"]),
         "replicate_configured": bool(cfg["replicate_token"]),
+        "cloudflare_configured": has_cf,
         "gemini_configured": bool(cfg["gemini_key"]),
         "colab_configured": bool(cfg["colab_url"]),
         "active_furnish_provider": furnish_provider,
@@ -456,6 +463,81 @@ def _generate_via_gemini(api_key: str, img_bytes: bytes, mime: str, prompt: str)
     if not out:
         raise HTTPException(status_code=502, detail="No furnished image returned by Gemini API.")
     return out[0], out[1], "Google Gemini Nano Banana 2.1"
+
+
+def _describe_room_with_gemini(api_key: str, img_bytes: bytes, mime: str, room_type: str) -> str:
+    """Use free-tier Gemini 3.5 Flash-Lite to capture the real empty room's colors, windows, floor, and lighting."""
+    if not api_key:
+        return ""
+    b64 = base64.b64encode(img_bytes).decode("utf-8")
+    prompt = (
+        f"Briefly describe this empty {room_type} photograph in ONE concise comma-separated line (max 35 words) "
+        "covering ONLY architecture & lighting so a designer can furnish it to match: "
+        "wall color, floor material/color, window/door shape & position, outdoor view, ceiling light type, camera angle, lighting mood. "
+        "Do NOT mention furniture. No markdown."
+    )
+    status, data, _ = _http_json(
+        "https://generativelanguage.googleapis.com/v1beta/interactions",
+        method="POST",
+        headers={"x-goog-api-key": api_key, "Api-Revision": "2026-05-20"},
+        payload={
+            "model": "gemini-3.5-flash-lite",
+            "input": [
+                {"type": "text", "text": prompt},
+                {"type": "image", "mime_type": mime, "data": b64},
+            ],
+        },
+        timeout=25,
+    )
+    if status >= 400:
+        return ""
+    return _extract_gemini_text(data).strip().replace("\n", " ")[:240]
+
+
+def _generate_via_cloudflare_ai(
+    account_id: str,
+    api_token: str,
+    room_type: str,
+    style: str,
+    furnish_level: str,
+    custom_note: str,
+    scene_desc: str,
+) -> tuple[bytes, str, str]:
+    """Permanent 24/7 FREE, no-credit-card Cloudflare Workers AI (FLUX.1 Schnell, 10k neurons/day)."""
+    room_desc = ROOM_FURNITURE_HINTS.get(room_type, ROOM_FURNITURE_HINTS["Living Room"])
+    style_desc = STYLE_PROMPTS.get(style, STYLE_PROMPTS["Luxury"])
+    level_cfg = FURNISH_LEVELS.get(furnish_level, FURNISH_LEVELS["full"])
+    note_clean = (custom_note or "").strip()[:160]
+    parts = [
+        f"Photorealistic Architectural Digest interior photograph of a freshly furnished {style} {room_type.lower()}",
+        scene_desc if scene_desc else "modern apartment interior, bright natural window light",
+        level_cfg["hint"],
+        room_desc,
+        style_desc,
+        f"featuring {note_clean}" if note_clean else "",
+        "eye-level wide-angle real-estate photo, crisp natural shadows, no text, no watermark",
+    ]
+    prompt = ", ".join(p for p in parts if p)[:1800]
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/black-forest-labs/flux-1-schnell"
+    status, data, raw = _http_json(
+        url,
+        method="POST",
+        headers={"Authorization": f"Bearer {api_token}"},
+        payload={"prompt": prompt, "steps": 6},
+        timeout=60,
+    )
+    if status >= 400:
+        err_msg = raw[:240]
+        if isinstance(data, dict) and data.get("errors"):
+            err_msg = str(data["errors"][0].get("message") or err_msg)
+        raise HTTPException(
+            status_code=status if status in (401, 403, 429) else 502,
+            detail=f"Cloudflare Workers AI error ({status}): {err_msg}",
+        )
+    img_b64 = ((data.get("result") or {}).get("image")) if isinstance(data, dict) else None
+    if not isinstance(img_b64, str) or not img_b64:
+        raise HTTPException(status_code=502, detail="Cloudflare Workers AI returned no image.")
+    return base64.b64decode(img_b64), "image/jpeg", "Cloudflare Workers AI FLUX.1 Schnell"
 
 
 def _generate_via_colab(
@@ -755,14 +837,6 @@ def register_staging_routes(
     @app.post("/api/staging/furnish")
     def staging_furnish(payload: FurnishIn, user: dict[str, Any] = Depends(get_current_user)):
         cfg = _get_provider_config()
-        if not (cfg["fal_key"] or cfg["replicate_token"] or cfg["gemini_key"] or cfg["colab_url"]):
-            raise HTTPException(
-                status_code=503,
-                detail=(
-                    "No 24/7 AI staging key configured yet. Add FAL_KEY (fal.ai), "
-                    "REPLICATE_API_TOKEN, or billed GEMINI_API_KEY in server .env — or use Pair Photo."
-                ),
-            )
 
         with get_db() as db:
             prop = db.execute("SELECT id, builder_id FROM properties WHERE id = ?", (payload.property_id,)).fetchone()
@@ -786,27 +860,50 @@ def register_staging_routes(
         prompt = _build_staging_prompt(room_type, style, furnish_level, custom_note)
         img_bytes, mime = _load_image_bytes(payload.original_url, upload_dir_getter)
 
-        # Automatic 24/7 production priority chain (zero Colab tunnels needed!)
+        # Automatic 24/7 production priority chain:
+        # 1. fal.ai / Replicate (exact img2img, paid optional)
+        # 2. Cloudflare Workers AI FLUX.1 Schnell (permanent 24/7 FREE, no card, 10k neurons/day!)
+        # 3. Colab T4 HD (exact img2img, only when tunnel is online)
+        # 4. Billed Gemini Nano Banana 2.1
+        concept_note = ""
         if cfg["fal_key"]:
             out_bytes, out_mime, provider_label = _generate_via_fal(cfg["fal_key"], img_bytes, mime, prompt)
             source = "ai_fal"
         elif cfg["replicate_token"]:
             out_bytes, out_mime, provider_label = _generate_via_replicate(cfg["replicate_token"], img_bytes, mime, prompt)
             source = "ai_replicate"
+        elif cfg["cf_account_id"] and cfg["cf_api_token"]:
+            scene_desc = _describe_room_with_gemini(cfg["gemini_key"], img_bytes, mime, room_type)
+            out_bytes, out_mime, provider_label = _generate_via_cloudflare_ai(
+                cfg["cf_account_id"], cfg["cf_api_token"], room_type, style, furnish_level, custom_note, scene_desc
+            )
+            source = "ai_cloudflare"
+            concept_note = " · Style concept (approx. layout matched via Gemini Vision)"
         elif cfg["colab_url"]:
             out_bytes, out_mime, provider_label = _generate_via_colab(
                 cfg["colab_url"], img_bytes, mime, room_type, style, strength=level_cfg["strength"]
             )
             source = "ai_colab"
-        else:
+        elif cfg["gemini_key"]:
             out_bytes, out_mime, provider_label = _generate_via_gemini(cfg["gemini_key"], img_bytes, mime, prompt)
             source = "ai_gemini"
+        else:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "For permanent 24/7 FREE AI furnishing (no card, no Colab), add CF_ACCOUNT_ID and CF_API_TOKEN "
+                    "in backend/.env — or add FAL_KEY for exact wall-preserving staging."
+                ),
+            )
 
         furnished_url = _save_staged_file(out_bytes, out_mime)
         rec_status = "approved" if (user["role"] == "admin" and payload.auto_approve) else "pending"
         rec_id = secrets.token_hex(8)
         created_at = now_iso()
-        note_text = f"{level_cfg['label']} via {provider_label}" + (f" · {custom_note}" if custom_note else "")
+        note_text = (
+            f"{level_cfg['label']} via {provider_label}{concept_note}"
+            + (f" · Wish: {custom_note}" if custom_note else "")
+        )
 
         with get_db() as db:
             db.execute(

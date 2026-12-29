@@ -15,9 +15,13 @@ services:
       - key: AAVASA_GOOGLE_CLIENT_ID
         sync: false
       - key: GEMINI_API_KEY
-        sync: false # 24/7 room detection (Gemini 3.5 Flash-Lite) + optional image gen if billed
+        sync: false # 24/7 free room detection (Gemini 3.5 Flash-Lite) + room scene description
+      - key: CF_ACCOUNT_ID
+        sync: false # Permanent 24/7 FREE no-card Cloudflare Workers AI FLUX.1 Schnell (10k neurons/day)
+      - key: CF_API_TOKEN
+        sync: false # Workers AI Read/Run API token (no credit card required)
       - key: FAL_KEY
-        sync: false # Recommended 24/7 zero-tunnel staging (fal.ai FLUX.1 Kontext [pro])
+        sync: false # Optional paid exact wall-preserving staging (fal.ai FLUX.1 Kontext [pro])
       - key: REPLICATE_API_TOKEN
         sync: false # Optional 24/7 zero-tunnel alternative (Replicate FLUX.1 Kontext [pro])
 

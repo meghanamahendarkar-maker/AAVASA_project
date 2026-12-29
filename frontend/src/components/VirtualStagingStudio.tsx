@@ -64,7 +64,7 @@ export interface StagingItem {
 
 interface StagingStatus {
   configured: boolean;
-  furnish_mode: 'fal' | 'replicate' | 'gemini' | 'colab' | 'none';
+  furnish_mode: 'fal' | 'replicate' | 'cloudflare' | 'gemini' | 'colab' | 'none';
   active_furnish_provider: string;
   room_detect_provider: string;
 }
@@ -272,7 +272,9 @@ export function VirtualStagingStudio({
   };
 
   const isProductionReady =
-    statusInfo?.furnish_mode === 'fal' || statusInfo?.furnish_mode === 'replicate';
+    statusInfo?.furnish_mode === 'fal' ||
+    statusInfo?.furnish_mode === 'replicate' ||
+    statusInfo?.furnish_mode === 'cloudflare';
 
   if (photos.length === 0) {
     return (
@@ -314,13 +316,13 @@ export function VirtualStagingStudio({
                   : 'bg-amber-300'
               }`}
             />
-            {isProductionReady
+            {statusInfo?.furnish_mode === 'fal' || statusInfo?.furnish_mode === 'replicate'
               ? '24/7 Cloud Staging Live'
+              : statusInfo?.furnish_mode === 'cloudflare'
+              ? '24/7 Free AI Live (Cloudflare)'
               : statusInfo?.furnish_mode === 'colab'
               ? 'Colab T4 GPU Connected (HD)'
-              : statusInfo?.room_detect_provider?.includes('Gemini')
-              ? 'Room AI Live · Image Key Pending'
-              : 'Add AI Key or Pair Photo'}
+              : 'Add Cloudflare Free Key or Pair Photo'}
           </span>
         </div>
       </div>
