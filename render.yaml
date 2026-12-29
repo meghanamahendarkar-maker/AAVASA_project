@@ -14,6 +14,12 @@ services:
         sync: false # Set to your deployed frontend URL (e.g. https://aavasa-web.onrender.com)
       - key: AAVASA_GOOGLE_CLIENT_ID
         sync: false
+      - key: GEMINI_API_KEY
+        sync: false # 24/7 room detection (Gemini 3.5 Flash-Lite) + optional image gen if billed
+      - key: FAL_KEY
+        sync: false # Recommended 24/7 zero-tunnel staging (fal.ai FLUX.1 Kontext [pro])
+      - key: REPLICATE_API_TOKEN
+        sync: false # Optional 24/7 zero-tunnel alternative (Replicate FLUX.1 Kontext [pro])
 
   - type: web
     name: aavasa-web

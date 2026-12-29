@@ -47,6 +47,22 @@ def _load_dotenv_file(path: Path) -> None:
 
 _load_dotenv_file(BASE_DIR / ".env")
 _load_dotenv_file(Path(__file__).resolve().parent / ".env")
+# Allow existing server-only AI keys already saved in frontend/.env to work in FastAPI
+_frontend_env = BASE_DIR / "frontend" / ".env"
+if _frontend_env.is_file():
+    for _raw in _frontend_env.read_text(encoding="utf-8").splitlines():
+        _line = _raw.strip()
+        if not _line or _line.startswith("#") or "=" not in _line:
+            continue
+        _k, _v = _line.split("=", 1)
+        _key = _k.strip()
+        if _key in ("GEMINI_API_KEY", "FAL_KEY", "REPLICATE_API_TOKEN"):
+            os.environ.setdefault(_key, _v.strip().strip('"').strip("'"))
+
+try:
+    from .staging import register_staging_routes, staging_health_summary
+except ImportError:
+    from staging import register_staging_routes, staging_health_summary
 
 SECRET_KEY = os.environ.get("AAVASA_SECRET_KEY", "aavasa-local-dev-secret-set-env-in-production")
 GOOGLE_CLIENT_ID = os.environ.get("AAVASA_GOOGLE_CLIENT_ID", "").strip()
@@ -362,6 +378,9 @@ def init_db():
                     (env_email.lower(), hash_password(env_pass), os.environ.get("AAVASA_ADMIN_NAME", "Site Administrator"), "admin", "AAVASA"),
                 )
 
+    if hasattr(app, "state") and hasattr(app.state, "init_staging_table"):
+        app.state.init_staging_table()
+
 
 init_db()
 
@@ -473,19 +492,20 @@ def health():
         has_admin = db.execute("SELECT COUNT(*) FROM users WHERE role = 'admin'").fetchone()[0] > 0
         total_users = db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         total_props = db.execute("SELECT COUNT(*) FROM properties").fetchone()[0]
+    staging_info = staging_health_summary()
     return {
         "status": "ok",
         "service": "AAVASA API",
-        "version": "2.0.0",
+        "version": "2.1.0",
         "has_admin": has_admin,
         "counts": {"users": total_users, "properties": total_props},
         "integrations": {
             "database": "sqlite (real persistent storage) / PostgreSQL schema ready",
             "auth": "HMAC-SHA256 bearer tokens (PBKDF2 password hashing)",
-            "file_uploads": "real local disk storage (/uploads)",
-            "maps": "leaflet (OpenStreetMap, no API key required)",
-            "3d_viewer": "Three.js / React Three Fiber (.glb scan ready)",
-            "ai_reconstruction": "external (TiElixir/blender-anything or RECONSTRUCTION_3D_ENDPOINT)",
+            "file_uploads": "real disk storage (/uploads & /uploads/staged)",
+            "maps": "Google Maps + Leaflet OpenStreetMap/Satellite",
+            "ai_room_detection": staging_info["room_detect_provider"],
+            "ai_virtual_staging": staging_info["active_furnish_provider"],
             "email_notifications": "pending (configure SMTP_* in .env)",
         },
     }
@@ -1006,3 +1026,15 @@ def admin_overview(user: dict[str, Any] = Depends(require_role("admin"))):
         "audit_logs": audit,
         "users": users,
     }
+
+
+register_staging_routes(
+    app,
+    get_db=get_db,
+    get_current_user=get_current_user,
+    require_role=require_role,
+    write_audit=write_audit,
+    now_iso=now_iso,
+    upload_dir_getter=lambda: UPLOAD_DIR,
+    legacy_json_getter=lambda: DB_PATH.parent / "room_stagings.json",
+)

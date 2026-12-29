@@ -143,3 +143,59 @@ def test_strict_role_isolation_and_approval_flow(client: TestClient):
     assert rev.status_code == 200
     cust_props = client.get("/api/properties", headers=auth_headers(cust_tok)).json()
     assert len(cust_props) == 1 and cust_props[0]["city"] == "Mumbai"
+
+    # 6. Staging RBAC: unauthenticated blocked, customer cannot pair/approve/delete or view pending
+    assert client.get("/api/staging/status").status_code == 401
+    assert client.get("/api/staging/list").status_code == 401
+    assert client.post(
+        "/api/staging/save-manual",
+        headers=auth_headers(cust_tok),
+        json={
+            "property_id": prop_id,
+            "original_url": "/uploads/empty.png",
+            "room_type": "Bedroom",
+            "style": "Luxury",
+            "furnished_data_url": "data:image/png;base64,iVBORw0KGgo=",
+        },
+    ).status_code == 403
+
+    pair = client.post(
+        "/api/staging/save-manual",
+        headers=auth_headers(b1_tok),
+        json={
+            "property_id": prop_id,
+            "original_url": "/uploads/empty.png",
+            "room_type": "Bedroom",
+            "style": "Luxury",
+            "furnished_data_url": "data:image/png;base64,iVBORw0KGgo=",
+        },
+    )
+    assert pair.status_code == 200
+    st_id = pair.json()["id"]
+    assert pair.json()["status"] == "pending"
+
+    # Customer cannot see pending staged photo even when requesting include_pending=true
+    assert client.get(
+        f"/api/staging/list?property_id={prop_id}&include_pending=true",
+        headers=auth_headers(cust_tok),
+    ).json() == []
+    # Customer cannot approve or delete
+    assert client.post(
+        "/api/staging/review",
+        headers=auth_headers(cust_tok),
+        json={"id": st_id, "status": "approved"},
+    ).status_code == 403
+    assert client.delete(f"/api/staging/item/{st_id}", headers=auth_headers(cust_tok)).status_code == 403
+
+    # Admin approves -> Customer now sees it
+    rev_st = client.post(
+        "/api/staging/review",
+        headers=auth_headers(admin_tok),
+        json={"id": st_id, "status": "approved"},
+    )
+    assert rev_st.status_code == 200 and rev_st.json()["status"] == "approved"
+    cust_stagings = client.get(
+        f"/api/staging/list?property_id={prop_id}",
+        headers=auth_headers(cust_tok),
+    ).json()
+    assert len(cust_stagings) == 1 and cust_stagings[0]["id"] == st_id

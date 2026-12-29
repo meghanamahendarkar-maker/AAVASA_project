@@ -405,8 +405,10 @@ export function AdminPortalPage() {
           <h2 className="mb-2 font-serif text-2xl text-ivory">Integration Status Checklist</h2>
           {[
             ['React + Vite + TypeScript UI', 'Functional'],
-            ['Leaflet Dark Map & Pins', 'Functional (no API key needed)'],
-            ['Lightweight FastAPI + SQLite', backendOnline ? 'Online' : 'Ready (run start script)'],
+            ['Google Maps & Leaflet Street/Satellite', 'Functional'],
+            ['FastAPI + SQLite (RBAC + Audit Log)', backendOnline ? 'Online' : 'Ready (run start script)'],
+            ['AI Room Detection (Gemini 3.5 Flash-Lite)', 'Live via FastAPI Backend'],
+            ['AI Virtual Interior Staging (24/7 Multi-Provider)', 'fal.ai / Replicate / Gemini Ready'],
             ['Email Notifications (SMTP)', 'Pending configuration'],
           ].map(([k, v]) => (
             <div key={k} className="flex items-center justify-between border-b border-ivory/[0.06] py-2">

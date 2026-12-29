@@ -1,9 +1,8 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import { viteStagingPlugin } from './viteStagingPlugin';
 
 export default defineConfig({
-  plugins: [react(), viteStagingPlugin()],
+  plugins: [react()],
   server: {
     port: 5173,
     allowedHosts: ['.trycloudflare.com'],

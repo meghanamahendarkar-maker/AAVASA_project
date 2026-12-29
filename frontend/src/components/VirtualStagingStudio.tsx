@@ -1,10 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  Columns2,
+  Download,
+  Maximize2,
   MoveHorizontal,
   Sparkles,
+  Trash2,
   Upload,
+  X,
 } from 'lucide-react';
+import { apiRequest } from '../lib/api';
 import type { Property } from '../types';
 
 export const STAGING_STYLES = [
@@ -15,6 +21,15 @@ export const STAGING_STYLES = [
   'Bohemian',
   'Modern Classic',
 ] as const;
+
+const STYLE_NOTES: Record<string, string> = {
+  Luxury: 'Cream boucle, honed marble & brushed brass',
+  Minimalist: 'Low-profile linen, pale oak & calm open space',
+  Scandinavian: 'Light birch, cozy textures & crisp daylight',
+  Contemporary: 'Tailored modular lines, walnut & bronze',
+  Bohemian: 'Rattan, layered terracotta textiles & plants',
+  'Modern Classic': 'Tufted upholstery, pleated drapes & antique brass',
+};
 
 export const ROOM_TYPES = [
   'Bedroom',
@@ -34,8 +49,16 @@ export interface StagingItem {
   style: string;
   furnished_url: string;
   status: 'pending' | 'approved' | 'rejected';
-  source: 'ai_gemini' | 'manual_upload';
+  source: string;
+  note?: string;
   created_at: string;
+}
+
+interface StagingStatus {
+  configured: boolean;
+  furnish_mode: 'fal' | 'replicate' | 'gemini' | 'colab' | 'none';
+  active_furnish_provider: string;
+  room_detect_provider: string;
 }
 
 interface VirtualStagingStudioProps {
@@ -51,11 +74,13 @@ export function VirtualStagingStudio({
 }: VirtualStagingStudioProps) {
   const photos = property.images || [];
   const [selectedPhotoIdx, setSelectedPhotoIdx] = useState(0);
-  const [selectedStyle, setSelectedStyle] = useState<string>('Scandinavian');
+  const [selectedStyle, setSelectedStyle] = useState<string>('Luxury');
+  const [viewMode, setViewMode] = useState<'slider' | 'split'>('slider');
+  const [lightboxOpen, setLightboxOpen] = useState(false);
   const [roomTypesByUrl, setRoomTypesByUrl] = useState<Record<string, string>>({});
   const [roomReasonByUrl, setRoomReasonByUrl] = useState<Record<string, string>>({});
   const [items, setItems] = useState<StagingItem[]>([]);
-  const [configured, setConfigured] = useState(false);
+  const [statusInfo, setStatusInfo] = useState<StagingStatus | null>(null);
   const [generating, setGenerating] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const [sliderPct, setSliderPct] = useState(50);
@@ -76,22 +101,16 @@ export function VirtualStagingStudio({
 
   const loadStaging = async () => {
     try {
-      const [stRes, listRes] = await Promise.all([
-        fetch('/api/staging/status'),
-        fetch(
-          `/api/staging/list?property_id=${property.id}&include_pending=${mode !== 'customer'}`,
+      const [st, list] = await Promise.all([
+        apiRequest<StagingStatus>('/staging/status'),
+        apiRequest<StagingItem[]>(
+          `/staging/list?property_id=${property.id}&include_pending=${mode !== 'customer'}`,
         ),
       ]);
-      if (stRes.ok) {
-        const st = (await stRes.json()) as { configured: boolean };
-        setConfigured(Boolean(st.configured));
-      }
-      if (listRes.ok) {
-        const data = (await listRes.json()) as StagingItem[];
-        setItems(data);
-      }
+      setStatusInfo(st);
+      setItems(list);
     } catch {
-      // ignore
+      // ignore initial auth race
     }
   };
 
@@ -99,30 +118,35 @@ export function VirtualStagingStudio({
     void loadStaging();
   }, [property.id, mode]);
 
+  useEffect(() => {
+    if (!lightboxOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightboxOpen]);
+
   const updateSliderFromClientX = (clientX: number) => {
     if (!sliderBoxRef.current) return;
     const rect = sliderBoxRef.current.getBoundingClientRect();
-    const pct = Math.max(2, Math.min(98, ((clientX - rect.left) / rect.width) * 100));
+    const pct = Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
     setSliderPct(pct);
   };
 
   const handleAutoDetect = async (): Promise<string | null> => {
     if (!activePhotoUrl) return null;
     setDetecting(true);
-    setStatusMsg('Analyzing architectural room clues via cloud AI…');
+    setStatusMsg('Analyzing architectural room clues via Gemini Cloud AI…');
     try {
-      const res = await fetch('/api/staging/analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image_url: activePhotoUrl }),
-      });
-      const json = (await res.json()) as {
+      const json = await apiRequest<{
         room_type?: string | null;
         confidence?: number | null;
         reason?: string;
-        detail?: string;
-      };
-      if (!res.ok) throw new Error(json.detail || 'Could not detect room type');
+      }>('/staging/analyze', {
+        method: 'POST',
+        body: JSON.stringify({ image_url: activePhotoUrl }),
+      });
       if (json.room_type) {
         setRoomTypesByUrl((prev) => ({ ...prev, [activePhotoUrl]: json.room_type! }));
         const info = `${json.room_type}${json.confidence != null ? ` (${json.confidence}%)` : ''}${json.reason ? ` — ${json.reason}` : ''}`;
@@ -148,17 +172,18 @@ export function VirtualStagingStudio({
   const handleGenerate = async () => {
     if (!activePhotoUrl) return;
     setGenerating(true);
-    let roomToUse = roomTypesByUrl[activePhotoUrl] || items.find((i) => i.original_url === activePhotoUrl)?.room_type;
-    if (!roomToUse && configured) {
+    let roomToUse =
+      roomTypesByUrl[activePhotoUrl] ||
+      items.find((i) => i.original_url === activePhotoUrl)?.room_type;
+    if (!roomToUse && statusInfo?.room_detect_provider?.includes('Gemini')) {
       const detected = await handleAutoDetect();
       roomToUse = detected || activeRoomType;
     }
     roomToUse = roomToUse || activeRoomType;
-    setStatusMsg(`Generating ${selectedStyle} ${roomToUse} via cloud GPU…`);
+    setStatusMsg(`Designing ${selectedStyle} ${roomToUse} via cloud AI…`);
     try {
-      const res = await fetch('/api/staging/furnish', {
+      const created = await apiRequest<StagingItem>('/staging/furnish', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           property_id: property.id,
           original_url: activePhotoUrl,
@@ -167,14 +192,12 @@ export function VirtualStagingStudio({
           auto_approve: mode === 'admin',
         }),
       });
-      const json = (await res.json()) as StagingItem & { detail?: string };
-      if (!res.ok) throw new Error(json.detail || 'Generation failed');
-      setItems((prev) => [json, ...prev.filter((i) => i.id !== json.id)]);
+      setItems((prev) => [created, ...prev.filter((i) => i.id !== created.id)]);
       setSliderPct(50);
       setStatusMsg(
-        mode === 'builder'
-          ? `Saved ${selectedStyle} design (awaiting Admin approval).`
-          : `Generated ${selectedStyle} furnished preview!`,
+        created.status === 'approved'
+          ? `Generated & approved ${selectedStyle} ${roomToUse}!`
+          : `Saved ${selectedStyle} ${roomToUse} (pending Admin approval).`,
       );
       onNotify?.(`AI ${selectedStyle} furnishing created!`);
     } catch (err) {
@@ -191,9 +214,8 @@ export function VirtualStagingStudio({
     const reader = new FileReader();
     reader.onload = async () => {
       try {
-        const res = await fetch('/api/staging/save-manual', {
+        const created = await apiRequest<StagingItem>('/staging/save-manual', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             property_id: property.id,
             original_url: activePhotoUrl,
@@ -203,11 +225,9 @@ export function VirtualStagingStudio({
             auto_approve: mode === 'admin',
           }),
         });
-        const json = (await res.json()) as StagingItem & { detail?: string };
-        if (!res.ok) throw new Error(json.detail || 'Upload failed');
-        setItems((prev) => [json, ...prev]);
+        setItems((prev) => [created, ...prev]);
         setSliderPct(50);
-        setStatusMsg(`Saved ${selectedStyle} comparison photo (${json.status}).`);
+        setStatusMsg(`Saved ${selectedStyle} comparison photo (${created.status}).`);
         onNotify?.(`Attached furnished ${selectedStyle} photo.`);
       } catch (err) {
         onNotify?.(err instanceof Error ? err.message : 'Upload failed', 'danger');
@@ -217,16 +237,31 @@ export function VirtualStagingStudio({
   };
 
   const handleReview = async (id: string, status: 'approved' | 'rejected') => {
-    const res = await fetch('/api/staging/review', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id, status }),
-    });
-    if (res.ok) {
-      setItems((prev) => prev.map((i) => (i.id === id ? { ...i, status } : i)));
+    try {
+      const updated = await apiRequest<StagingItem>('/staging/review', {
+        method: 'POST',
+        body: JSON.stringify({ id, status }),
+      });
+      setItems((prev) => prev.map((i) => (i.id === id ? updated : i)));
       onNotify?.(`Staged photo ${status}.`);
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Review failed', 'danger');
     }
   };
+
+  const handleDelete = async (id: string) => {
+    try {
+      await apiRequest(`/staging/item/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      setItems((prev) => prev.filter((i) => i.id !== id));
+      setStatusMsg('Removed staged photo.');
+      onNotify?.('Staged photo deleted.', 'info');
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Delete failed', 'danger');
+    }
+  };
+
+  const isProductionReady =
+    statusInfo?.furnish_mode === 'fal' || statusInfo?.furnish_mode === 'replicate';
 
   if (photos.length === 0) {
     return (
@@ -245,24 +280,39 @@ export function VirtualStagingStudio({
             <Sparkles className="h-3.5 w-3.5" /> AI Virtual Interior Staging
           </div>
           <p className="mt-0.5 text-xs text-stone">
-            Compare original empty rooms against furnished styles — zero heavy Python on your laptop.
+            Explore furnished designs while preserving walls, windows, lighting &amp; real room perspective.
           </p>
         </div>
-        <div className="flex items-center gap-2 text-[10px]">
+        <div className="flex flex-wrap items-center gap-2 text-[10px]">
           <span
             className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 ${
-              configured
+              isProductionReady
                 ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                : statusInfo?.configured
+                ? 'border-gold/40 bg-gold/10 text-gold-light'
                 : 'border-amber-400/40 bg-amber-500/10 text-amber-200'
             }`}
+            title={statusInfo?.active_furnish_provider || ''}
           >
-            <span className={`h-1.5 w-1.5 rounded-full ${configured ? 'bg-emerald-400' : 'bg-amber-300'}`} />
-            {configured ? 'Cloud AI Ready' : 'Cloud API Key Pending'}
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                isProductionReady
+                  ? 'bg-emerald-400'
+                  : statusInfo?.configured
+                  ? 'bg-gold'
+                  : 'bg-amber-300'
+              }`}
+            />
+            {isProductionReady
+              ? '24/7 Cloud Staging Live'
+              : statusInfo?.room_detect_provider?.includes('Gemini')
+              ? 'Room AI Live · Image Key Pending Billing'
+              : 'Add AI Key or Pair Photo'}
           </span>
         </div>
       </div>
 
-      {/* Style Pills + Room Selector */}
+      {/* Style Pills + Controls */}
       <div className="space-y-3 border-b border-ivory/[0.08] bg-[#101015] px-5 py-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -276,9 +326,10 @@ export function VirtualStagingStudio({
                   key={style}
                   type="button"
                   onClick={() => setSelectedStyle(style)}
+                  title={STYLE_NOTES[style]}
                   className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-[11px] transition ${
                     selectedStyle === style
-                      ? 'border-gold bg-gold font-medium text-obsidian'
+                      ? 'border-gold bg-gold font-medium text-obsidian shadow-gold'
                       : 'border-ivory/15 text-stone hover:border-gold/40 hover:text-ivory'
                   }`}
                 >
@@ -294,15 +345,21 @@ export function VirtualStagingStudio({
               value={activeRoomType}
               onChange={(e) => {
                 setRoomTypesByUrl((prev) => ({ ...prev, [activePhotoUrl]: e.target.value }));
-                setRoomReasonByUrl((prev) => ({ ...prev, [activePhotoUrl]: `Manually set to ${e.target.value}` }));
+                setRoomReasonByUrl((prev) => ({
+                  ...prev,
+                  [activePhotoUrl]: `Manually set to ${e.target.value}`,
+                }));
               }}
-              className="rounded-lg border border-ivory/15 bg-[#16161D] px-2.5 py-1.5 text-[11px] text-ivory outline-none"
+              className="rounded-lg border border-ivory/15 bg-[#16161D] px-2.5 py-1.5 text-[11px] text-ivory outline-none focus:border-gold/60"
               title="Detected or selected room type"
             >
               {ROOM_TYPES.map((rt) => (
-                <option key={rt} value={rt}>{rt}</option>
+                <option key={rt} value={rt}>
+                  {rt}
+                </option>
               ))}
             </select>
+
             <button
               type="button"
               onClick={handleAutoDetect}
@@ -319,7 +376,7 @@ export function VirtualStagingStudio({
               className="btn-gold px-3.5 py-1.5 text-[11px]"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              {generating ? 'Furnishing…' : `Generate ${selectedStyle}`}
+              {generating ? 'Staging…' : `Generate ${selectedStyle}`}
             </button>
 
             {mode !== 'customer' && (
@@ -344,6 +401,54 @@ export function VirtualStagingStudio({
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+          <span className="text-stone">
+            <strong className="text-gold-light">{selectedStyle}:</strong> {STYLE_NOTES[selectedStyle]}
+          </span>
+          {activeStaged && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setViewMode('slider')}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 transition ${
+                  viewMode === 'slider'
+                    ? 'border-gold/60 bg-gold/15 text-gold-light'
+                    : 'border-ivory/15 text-stone hover:text-ivory'
+                }`}
+              >
+                <MoveHorizontal className="h-3 w-3" /> Slider
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('split')}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 transition ${
+                  viewMode === 'split'
+                    ? 'border-gold/60 bg-gold/15 text-gold-light'
+                    : 'border-ivory/15 text-stone hover:text-ivory'
+                }`}
+              >
+                <Columns2 className="h-3 w-3" /> Side by Side
+              </button>
+              <button
+                type="button"
+                onClick={() => setLightboxOpen(true)}
+                className="inline-flex items-center gap-1 rounded-md border border-ivory/15 px-2 py-1 text-stone transition hover:border-gold/40 hover:text-ivory"
+                title="View full size"
+              >
+                <Maximize2 className="h-3 w-3" /> Expand
+              </button>
+              <a
+                href={activeStaged.furnished_url}
+                download={`aavasa-${property.listing_code}-${activeStaged.room_type}-${activeStaged.style}.png`}
+                className="inline-flex items-center gap-1 rounded-md border border-ivory/15 px-2 py-1 text-stone transition hover:border-gold/40 hover:text-ivory"
+                title="Download furnished photo"
+              >
+                <Download className="h-3 w-3" /> Save
+              </a>
+            </div>
+          )}
+        </div>
+
         {roomReasonByUrl[activePhotoUrl] && (
           <div className="text-[10px] text-gold-light">
             AI Room Check: {roomReasonByUrl[activePhotoUrl]}
@@ -361,7 +466,9 @@ export function VirtualStagingStudio({
                 type="button"
                 onClick={() => setSelectedPhotoIdx(idx)}
                 className={`relative h-14 w-20 shrink-0 overflow-hidden rounded-lg border-2 transition ${
-                  idx === selectedPhotoIdx ? 'border-gold shadow-gold' : 'border-ivory/15 opacity-75 hover:opacity-100'
+                  idx === selectedPhotoIdx
+                    ? 'border-gold shadow-gold'
+                    : 'border-ivory/15 opacity-75 hover:opacity-100'
                 }`}
               >
                 <img src={url} alt={`Room ${idx + 1}`} className="h-full w-full object-cover" />
@@ -381,103 +488,226 @@ export function VirtualStagingStudio({
         </div>
       </div>
 
-      {/* Interactive Before / After Slider */}
-      <div
-        ref={sliderBoxRef}
-        onMouseMove={(e) => dragging && updateSliderFromClientX(e.clientX)}
-        onMouseUp={() => setDragging(false)}
-        onMouseLeave={() => setDragging(false)}
-        onTouchMove={(e) => updateSliderFromClientX(e.touches[0].clientX)}
-        className="relative h-[400px] w-full select-none overflow-hidden bg-black md:h-[460px]"
-      >
-        {/* Base Layer: Original Empty Room (exact matching framing with AI output) */}
-        <img
-          src={activePhotoUrl}
-          alt="Original room photograph"
-          draggable={false}
-          className="h-full w-full object-contain"
-        />
-
-        {/* Overlay Layer: AI-Furnished Room (Clipped Right Half) */}
-        {activeStaged ? (
-          <>
-            <div
-              className="absolute inset-0 overflow-hidden"
-              style={{ clipPath: `inset(0 0 0 ${sliderPct}%)` }}
-            >
-              <img
-                src={activeStaged.furnished_url}
-                alt={`${selectedStyle} furnished preview`}
-                draggable={false}
-                className="h-full w-full object-contain"
-              />
-            </div>
-
-            {/* Draggable Champagne-Gold Divider */}
-            <div
-              style={{ left: `${sliderPct}%` }}
-              onMouseDown={() => setDragging(true)}
-              onTouchStart={() => setDragging(true)}
-              className="absolute bottom-0 top-0 z-20 w-0.5 -translate-x-1/2 cursor-ew-resize bg-gold shadow-[0_0_16px_rgba(201,169,110,0.85)]"
-            >
-              <div className="flex h-10 w-10 -translate-x-1/2 items-center justify-center rounded-full border-2 border-gold bg-obsidian/90 text-gold-light shadow-glass" style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)' }}>
-                <MoveHorizontal className="h-4 w-4" />
-              </div>
-            </div>
-
-            <span className="pointer-events-none absolute left-4 top-4 rounded-full bg-obsidian/80 px-3 py-1 text-[10px] font-medium tracking-wider text-ivory backdrop-blur">
+      {/* Viewer Canvas: Interactive Slider OR Side-by-Side */}
+      {viewMode === 'split' && activeStaged ? (
+        <div className="grid gap-1 bg-black p-1 sm:grid-cols-2">
+          <div className="relative h-[380px] overflow-hidden rounded-lg bg-[#09090D] md:h-[460px]">
+            <img
+              src={activePhotoUrl}
+              alt="Original empty room"
+              className="h-full w-full object-contain"
+            />
+            <span className="absolute left-3 top-3 rounded-full bg-obsidian/85 px-3 py-1 text-[10px] font-medium tracking-wider text-ivory backdrop-blur">
               ORIGINAL (EMPTY)
             </span>
-            <span className="pointer-events-none absolute right-4 top-4 rounded-full border border-gold/40 bg-obsidian/80 px-3 py-1 text-[10px] font-medium tracking-wider text-gold-light backdrop-blur">
+          </div>
+          <div className="relative h-[380px] overflow-hidden rounded-lg bg-[#09090D] md:h-[460px]">
+            <img
+              src={activeStaged.furnished_url}
+              alt={`${selectedStyle} furnished preview`}
+              className="h-full w-full object-contain"
+            />
+            <span className="absolute right-3 top-3 rounded-full border border-gold/40 bg-obsidian/85 px-3 py-1 text-[10px] font-medium tracking-wider text-gold-light backdrop-blur">
               {selectedStyle.toUpperCase()} · {activeStaged.status.toUpperCase()}
             </span>
-          </>
-        ) : (
-          <div className="pointer-events-none absolute bottom-4 left-1/2 z-10 max-w-md -translate-x-1/2 rounded-xl border border-gold/30 bg-obsidian/85 px-4 py-2.5 text-center text-[11px] text-ivory backdrop-blur-md">
-            No <strong>{selectedStyle}</strong> furnished version for this photo yet.
-            {configured
-              ? ` Click "Generate ${selectedStyle}" above to create one with cloud AI.`
-              : ' Add GEMINI_API_KEY in frontend/.env for cloud AI generation, or pair a furnished photo.'}
           </div>
-        )}
-      </div>
+        </div>
+      ) : (
+        <div
+          ref={sliderBoxRef}
+          tabIndex={activeStaged ? 0 : -1}
+          role={activeStaged ? 'slider' : undefined}
+          aria-label="Before and after virtual staging comparison"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(sliderPct)}
+          onKeyDown={(e) => {
+            if (!activeStaged) return;
+            if (e.key === 'ArrowLeft') setSliderPct((p) => Math.max(0, p - 5));
+            if (e.key === 'ArrowRight') setSliderPct((p) => Math.min(100, p + 5));
+          }}
+          onClick={(e) => {
+            if (activeStaged) updateSliderFromClientX(e.clientX);
+          }}
+          onMouseMove={(e) => dragging && updateSliderFromClientX(e.clientX)}
+          onMouseUp={() => setDragging(false)}
+          onMouseLeave={() => setDragging(false)}
+          onTouchMove={(e) => updateSliderFromClientX(e.touches[0].clientX)}
+          className="relative h-[400px] w-full select-none overflow-hidden bg-black focus:outline-none md:h-[480px]"
+        >
+          <img
+            src={activePhotoUrl}
+            alt="Original room photograph"
+            draggable={false}
+            className="h-full w-full object-contain"
+          />
 
-      {/* Admin Approval Strip when viewing pending AI-staged photo */}
-      {mode === 'admin' && activeStaged && (
+          {activeStaged ? (
+            <>
+              <div
+                className="absolute inset-0 overflow-hidden"
+                style={{ clipPath: `inset(0 0 0 ${sliderPct}%)` }}
+              >
+                <img
+                  src={activeStaged.furnished_url}
+                  alt={`${selectedStyle} furnished preview`}
+                  draggable={false}
+                  className="h-full w-full object-contain"
+                />
+              </div>
+
+              <div
+                style={{ left: `${sliderPct}%` }}
+                onMouseDown={(e) => {
+                  e.stopPropagation();
+                  setDragging(true);
+                }}
+                onTouchStart={(e) => {
+                  e.stopPropagation();
+                  setDragging(true);
+                }}
+                className="absolute bottom-0 top-0 z-20 w-0.5 -translate-x-1/2 cursor-ew-resize bg-gold shadow-[0_0_16px_rgba(201,169,110,0.85)]"
+              >
+                <div
+                  className="flex h-10 w-10 items-center justify-center rounded-full border-2 border-gold bg-obsidian/90 text-gold-light shadow-glass"
+                  style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)' }}
+                >
+                  <MoveHorizontal className="h-4 w-4" />
+                </div>
+              </div>
+
+              <span className="pointer-events-none absolute left-4 top-4 rounded-full bg-obsidian/80 px-3 py-1 text-[10px] font-medium tracking-wider text-ivory backdrop-blur">
+                ORIGINAL (EMPTY)
+              </span>
+              <span className="pointer-events-none absolute right-4 top-4 rounded-full border border-gold/40 bg-obsidian/80 px-3 py-1 text-[10px] font-medium tracking-wider text-gold-light backdrop-blur">
+                {selectedStyle.toUpperCase()} · {activeStaged.status.toUpperCase()}
+              </span>
+
+              {/* Quick snap controls */}
+              <div
+                className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 gap-1 rounded-full border border-ivory/15 bg-obsidian/85 p-1 text-[10px] backdrop-blur-md"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {[
+                  ['Original', 98],
+                  ['50 / 50', 50],
+                  ['Furnished', 2],
+                ].map(([label, pct]) => (
+                  <button
+                    key={String(label)}
+                    type="button"
+                    onClick={() => setSliderPct(Number(pct))}
+                    className="rounded-full px-2.5 py-0.5 text-ivory/85 transition hover:bg-gold hover:text-obsidian"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="pointer-events-none absolute bottom-4 left-1/2 z-10 max-w-md -translate-x-1/2 rounded-xl border border-gold/30 bg-obsidian/85 px-4 py-2.5 text-center text-[11px] text-ivory backdrop-blur-md">
+              No <strong>{selectedStyle}</strong> furnished version for this photo yet.
+              {isProductionReady
+                ? ` Click "Generate ${selectedStyle}" above for a 24/7 cloud render.`
+                : mode !== 'customer'
+                ? ` Click "Generate ${selectedStyle}" once your cloud image API key is billed, or click "Pair Photo" to attach a furnished room.`
+                : ' Approved furnished previews will appear here once reviewed by AAVASA Admin.'}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Admin / Builder Review Strip */}
+      {mode !== 'customer' && activeStaged && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-ivory/[0.08] bg-[#14141B] px-5 py-3 text-xs">
           <span className="text-stone">
-            Admin Check · Room: <strong className="text-ivory">{activeStaged.room_type}</strong> · Style:{' '}
+            Room: <strong className="text-ivory">{activeStaged.room_type}</strong> · Style:{' '}
             <strong className="text-gold-light">{activeStaged.style}</strong> · Status:{' '}
             <strong className="uppercase text-ivory">{activeStaged.status}</strong>
+            {activeStaged.note && (
+              <span className="ml-2 text-[10px] text-stone/80">({activeStaged.note})</span>
+            )}
           </span>
-          <div className="flex gap-2">
+          <div className="flex items-center gap-2">
+            {mode === 'admin' && (
+              <>
+                <button
+                  type="button"
+                  disabled={activeStaged.status === 'approved'}
+                  onClick={() => handleReview(activeStaged.id, 'approved')}
+                  className="rounded-lg border border-gold/60 bg-gold/15 px-3 py-1 text-[11px] font-medium text-gold-light hover:bg-gold hover:text-obsidian disabled:opacity-50"
+                >
+                  Approve Photo
+                </button>
+                <button
+                  type="button"
+                  disabled={activeStaged.status === 'rejected'}
+                  onClick={() => handleReview(activeStaged.id, 'rejected')}
+                  className="rounded-lg border border-red-400/35 bg-red-500/10 px-3 py-1 text-[11px] text-red-200 hover:bg-red-500/20 disabled:opacity-50"
+                >
+                  Reject
+                </button>
+              </>
+            )}
             <button
               type="button"
-              disabled={activeStaged.status === 'approved'}
-              onClick={() => handleReview(activeStaged.id, 'approved')}
-              className="rounded-lg border border-gold/60 bg-gold/15 px-3 py-1 text-[11px] font-medium text-gold-light hover:bg-gold hover:text-obsidian disabled:opacity-50"
+              onClick={() => handleDelete(activeStaged.id)}
+              className="inline-flex items-center gap-1 rounded-lg border border-ivory/15 px-2.5 py-1 text-[11px] text-stone hover:border-red-400/40 hover:text-red-200"
+              title="Remove staged photo"
             >
-              Approve Photo
-            </button>
-            <button
-              type="button"
-              disabled={activeStaged.status === 'rejected'}
-              onClick={() => handleReview(activeStaged.id, 'rejected')}
-              className="rounded-lg border border-red-400/35 bg-red-500/10 px-3 py-1 text-[11px] text-red-200 hover:bg-red-500/20 disabled:opacity-50"
-            >
-              Reject
+              <Trash2 className="h-3 w-3" /> Delete
             </button>
           </div>
         </div>
       )}
 
-      {/* Setup / Honest Disclosure Footer */}
+      {/* Honest Disclosure & Engine Footer */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-ivory/[0.08] bg-[#101015] px-5 py-2.5 text-[10px] text-stone">
         <span>
-          Original and AI-generated photos are stored separately. Virtual furniture is illustrative &amp; NOT included in the property.
+          Original &amp; AI-staged photos are stored separately. Virtual furniture is illustrative &amp; NOT included in the property.
         </span>
-        {statusMsg && <span className="text-gold-light">{statusMsg}</span>}
+        <span className={statusMsg ? 'text-gold-light' : 'text-stone/80'}>
+          {statusMsg || statusInfo?.active_furnish_provider || ''}
+        </span>
       </div>
+
+      {/* Fullscreen Comparison Lightbox */}
+      {lightboxOpen && activeStaged && (
+        <div
+          className="fixed inset-0 z-[120] flex flex-col bg-black/95 p-4 backdrop-blur-md"
+          onClick={() => setLightboxOpen(false)}
+        >
+          <div className="mb-3 flex items-center justify-between">
+            <span className="font-serif text-xl text-ivory">
+              {property.title} — <span className="text-gold-light">{activeStaged.room_type} ({activeStaged.style})</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setLightboxOpen(false)}
+              className="rounded-full border border-ivory/20 p-2 text-ivory hover:border-gold hover:text-gold"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div
+            className="grid flex-1 gap-3 overflow-hidden sm:grid-cols-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="relative flex items-center justify-center rounded-xl border border-ivory/10 bg-[#0A0A0E] p-2">
+              <img src={activePhotoUrl} alt="Original" className="max-h-full max-w-full object-contain" />
+              <span className="absolute left-3 top-3 rounded-full bg-black/80 px-3 py-1 text-[10px] tracking-wider text-ivory">
+                ORIGINAL
+              </span>
+            </div>
+            <div className="relative flex items-center justify-center rounded-xl border border-gold/30 bg-[#0A0A0E] p-2">
+              <img src={activeStaged.furnished_url} alt={activeStaged.style} className="max-h-full max-w-full object-contain" />
+              <span className="absolute right-3 top-3 rounded-full border border-gold/40 bg-black/80 px-3 py-1 text-[10px] tracking-wider text-gold-light">
+                {activeStaged.style.toUpperCase()}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
