@@ -6,7 +6,6 @@ import {
   Calendar,
   LayoutDashboard,
   MessageSquare,
-  Settings,
 } from 'lucide-react';
 import { PortalShell } from '../components/PortalShell';
 import { useApp } from '../context/AppContext';
@@ -19,14 +18,16 @@ const TABS = [
   { id: 'compare', label: 'Compare Homes', icon: ArrowLeftRight },
   { id: 'visits', label: 'Visit Requests', icon: Calendar },
   { id: 'enquiries', label: 'Enquiries', icon: MessageSquare },
-  { id: 'settings', label: 'Account Settings', icon: Settings },
 ];
 
 export function CustomerPortalPage() {
   const { user, properties, savedIds, compareIds, visits, enquiries, toggleCompare } =
     useApp();
   const [params] = useSearchParams();
-  const [activeTab, setActiveTab] = useState(params.get('tab') || 'overview');
+  const initialTab = params.get('tab');
+  const [activeTab, setActiveTab] = useState(
+    initialTab && TABS.some((t) => t.id === initialTab) ? initialTab : 'overview',
+  );
 
   const savedProps = properties.filter((p) => savedIds.includes(p.id));
   const compareProps = properties.filter((p) => compareIds.includes(p.id));
@@ -222,16 +223,6 @@ export function CustomerPortalPage() {
               <p className="mt-2 text-ivory/80">{e.message}</p>
             </div>
           ))}
-        </div>
-      )}
-
-      {activeTab === 'settings' && (
-        <div className="glass-panel max-w-lg rounded-2xl p-6 text-xs space-y-3">
-          <h2 className="font-serif text-2xl text-ivory">Account Profile</h2>
-          <div><span className="text-stone">Name:</span> <span className="ml-2 text-ivory">{user?.full_name || 'Guest'}</span></div>
-          <div><span className="text-stone">Email:</span> <span className="ml-2 text-ivory">{user?.email || 'Not signed in'}</span></div>
-          <div><span className="text-stone">Role:</span> <span className="ml-2 uppercase text-gold-light">{user?.role || 'customer'}</span></div>
-          <p className="pt-2 text-stone">Personal data is never exposed to other users.</p>
         </div>
       )}
     </PortalShell>
