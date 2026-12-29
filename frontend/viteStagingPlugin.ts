@@ -336,6 +336,7 @@ export function viteStagingPlugin(): Plugin {
               let cJson: { image_base64?: string; mime_type?: string; detail?: string } = {};
 
               // Try async start endpoint first (zero 524 timeouts!)
+              console.log(`[AAVASA Staging] Starting Colab async job: ${roomType} / ${style}`);
               const startResp = await fetch(`${colabUrl}/furnish-start`, {
                 method: 'POST',
                 headers: tunnelHeaders,
@@ -349,7 +350,7 @@ export function viteStagingPlugin(): Plugin {
                   startJson = JSON.parse(startText) as typeof startJson;
                 } catch {
                   sendJson(res, 502, {
-                    detail: `Colab GPU returned unexpected HTTP ${startResp.status} starting job.`,
+                    detail: `Colab GPU tunnel returned HTTP ${startResp.status}: ${startText.slice(0, 120)}`,
                   });
                   return;
                 }
@@ -360,23 +361,53 @@ export function viteStagingPlugin(): Plugin {
                   return;
                 }
 
-                // Poll every 3s for up to 5 minutes
+                console.log(`[AAVASA Staging] Job started: ${startJson.job_id}`);
+                // Poll every 3s for up to 5 minutes; fail fast if tunnel drops repeatedly
                 const deadline = Date.now() + 300_000;
+                let consecutiveFailures = 0;
                 while (Date.now() < deadline) {
                   await new Promise((r) => setTimeout(r, 3000));
-                  const pollResp = await fetch(`${colabUrl}/job/${startJson.job_id}`, {
-                    headers: {
-                      'bypass-tunnel-reminder': 'true',
-                      'User-Agent': 'AAVASA-Node-Proxy',
-                    },
-                  });
-                  if (!pollResp.ok) continue;
+                  let pollResp: Response;
+                  try {
+                    pollResp = await fetch(`${colabUrl}/job/${startJson.job_id}`, {
+                      headers: {
+                        'bypass-tunnel-reminder': 'true',
+                        'User-Agent': 'AAVASA-Node-Proxy',
+                      },
+                    });
+                  } catch (pollErr) {
+                    consecutiveFailures++;
+                    console.warn(`[AAVASA Staging] Poll network error (${consecutiveFailures}/4):`, pollErr);
+                    if (consecutiveFailures >= 4) {
+                      sendJson(res, 502, { detail: 'Colab GPU tunnel lost connection while rendering. Restart the tunnel cell in Colab.' });
+                      return;
+                    }
+                    continue;
+                  }
+                  if (!pollResp.ok) {
+                    consecutiveFailures++;
+                    console.warn(`[AAVASA Staging] Poll HTTP ${pollResp.status} (${consecutiveFailures}/4)`);
+                    if (consecutiveFailures >= 4) {
+                      sendJson(res, pollResp.status === 404 ? 404 : 502, {
+                        detail:
+                          pollResp.status === 404
+                            ? 'Colab job disappeared (server restarted?). Please try again.'
+                            : `Colab GPU tunnel became unavailable (HTTP ${pollResp.status}). Restart the tunnel cell in Colab.`,
+                      });
+                      return;
+                    }
+                    continue;
+                  }
+                  consecutiveFailures = 0;
                   const job = (await pollResp.json()) as {
                     status: 'queued' | 'running' | 'done' | 'error';
-                    result?: { image_base64?: string; mime_type?: string };
+                    result?: { image_base64?: string; mime_type?: string; width?: number; height?: number; latency_sec?: number };
                     error?: string;
                   };
                   if (job.status === 'done' && job.result?.image_base64) {
+                    console.log(
+                      `[AAVASA Staging] Job ${startJson.job_id} DONE (${job.result.width}x${job.result.height}, ${job.result.latency_sec}s)`,
+                    );
                     cJson = job.result;
                     break;
                   }
