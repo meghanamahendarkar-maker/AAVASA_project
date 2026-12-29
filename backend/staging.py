@@ -48,8 +48,8 @@ STYLE_PROMPTS: dict[str, str] = {
         "black-framed botanical art, abundant indoor greenery, crisp bright daylight"
     ),
     "Contemporary": (
-        "sleek contemporary designer interior with tailored neutral modular sofa or upholstered platform bed, "
-        "dark walnut and matte black bronze accents, geometric wool rug, modern pendant lighting, "
+        "sleek contemporary designer interior with crisp tailored silhouettes, "
+        "dark walnut and matte black bronze accents, subtle geometric textures, modern pendant lighting, "
         "abstract minimalist wall art, balanced neutral tones"
     ),
     "Bohemian": (
