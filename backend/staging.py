@@ -16,6 +16,7 @@ Room type detection:
 from __future__ import annotations
 
 import base64
+import io
 import json
 import mimetypes
 import os
@@ -29,6 +30,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from fastapi import Depends, HTTPException, Query
+from PIL import Image
 from pydantic import BaseModel
 
 STYLE_PROMPTS: dict[str, str] = {
@@ -300,7 +302,7 @@ def staging_health_summary() -> dict[str, Any]:
         furnish_provider = "Replicate FLUX.1 Kontext [pro] (24/7 Cloud)"
         furnish_mode = "replicate"
     elif has_cf:
-        furnish_provider = "Cloudflare Workers AI — FLUX.1 Schnell (24/7 Free, No Card)"
+        furnish_provider = "Cloudflare FLUX.2 Klein 9B — Exact Room Staging (24/7 Free, No Card)"
         furnish_mode = "cloudflare"
     elif cfg["colab_url"]:
         furnish_provider = "AAVASA Colab T4 GPU (RealVisXL V5.0 + 1920px HD PNG)"
@@ -494,50 +496,119 @@ def _describe_room_with_gemini(api_key: str, img_bytes: bytes, mime: str, room_t
     return _extract_gemini_text(data).strip().replace("\n", " ")[:240]
 
 
+def _build_multipart_form(
+    fields: dict[str, str],
+    file_field: str,
+    filename: str,
+    file_bytes: bytes,
+    content_type: str,
+) -> tuple[bytes, str]:
+    boundary = f"----AAVASABoundary{secrets.token_hex(8)}"
+    chunks: list[bytes] = []
+    for k, v in fields.items():
+        chunks.append(
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{k}"\r\n\r\n'
+                f"{v}\r\n"
+            ).encode("utf-8")
+        )
+    chunks.append(
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{file_field}"; filename="{filename}"\r\n'
+            f"Content-Type: {content_type}\r\n\r\n"
+        ).encode("utf-8")
+        + file_bytes
+        + b"\r\n"
+    )
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def _prepare_cf_flux2_input(img_bytes: bytes) -> tuple[bytes, int, int]:
+    """Resize input_image_0 to <= 512px (Cloudflare FLUX.2 requirement) and preserve exact aspect ratio."""
+    im = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+    w, h = im.size
+    in_scale = 512 / max(w, h)
+    in_w = max(64, int(round(w * in_scale)))
+    in_h = max(64, int(round(h * in_scale)))
+    resized = im.resize((in_w, in_h), Image.LANCZOS)
+    buf = io.BytesIO()
+    resized.save(buf, format="PNG")
+    out_scale = 1024 / max(w, h)
+    out_w = max(512, int(round((w * out_scale) / 16) * 16))
+    out_h = max(512, int(round((h * out_scale) / 16) * 16))
+    return buf.getvalue(), out_w, out_h
+
+
 def _generate_via_cloudflare_ai(
     account_id: str,
     api_token: str,
+    img_bytes: bytes,
     room_type: str,
     style: str,
     furnish_level: str,
     custom_note: str,
-    scene_desc: str,
 ) -> tuple[bytes, str, str]:
-    """Permanent 24/7 FREE, no-credit-card Cloudflare Workers AI (FLUX.1 Schnell, 10k neurons/day)."""
+    """Permanent 24/7 FREE, no-card Cloudflare Workers AI FLUX.2 EXACT room-preserving image editing."""
     room_desc = ROOM_FURNITURE_HINTS.get(room_type, ROOM_FURNITURE_HINTS["Living Room"])
     style_desc = STYLE_PROMPTS.get(style, STYLE_PROMPTS["Luxury"])
     level_cfg = FURNISH_LEVELS.get(furnish_level, FURNISH_LEVELS["full"])
-    note_clean = (custom_note or "").strip()[:160]
-    parts = [
-        f"Photorealistic Architectural Digest interior photograph of a freshly furnished {style} {room_type.lower()}",
-        scene_desc if scene_desc else "modern apartment interior, bright natural window light",
-        level_cfg["hint"],
-        room_desc,
-        style_desc,
-        f"featuring {note_clean}" if note_clean else "",
-        "eye-level wide-angle real-estate photo, crisp natural shadows, no text, no watermark",
-    ]
-    prompt = ", ".join(p for p in parts if p)[:1800]
-    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/black-forest-labs/flux-1-schnell"
-    status, data, raw = _http_json(
-        url,
-        method="POST",
-        headers={"Authorization": f"Bearer {api_token}"},
-        payload={"prompt": prompt, "steps": 6},
-        timeout=60,
+    note_clean = (custom_note or "").strip()[:180]
+    guard = (
+        "Do NOT add a sofa, bed, or living-room furniture."
+        if room_type in ("Bathroom", "Kitchen", "Car Parking", "Balcony")
+        else ""
     )
-    if status >= 400:
-        err_msg = raw[:240]
-        if isinstance(data, dict) and data.get("errors"):
-            err_msg = str(data["errors"][0].get("message") or err_msg)
-        raise HTTPException(
-            status_code=status if status in (401, 403, 429) else 502,
-            detail=f"Cloudflare Workers AI error ({status}): {err_msg}",
+    prompt = (
+        f"Edit image 0: keep the EXACT same {room_type.lower()} architecture, walls, wall paint color, "
+        "floor tiles/wood, ceiling, ceiling lights, windows, window frames, doors, outdoor view, existing fixtures, "
+        "and exact camera angle/perspective completely UNCHANGED and in the EXACT same position (do NOT mirror, flip, or rebuild the room). "
+        f"Only place realistic, properly scaled {style} {room_type.lower()} furniture and decor neatly into the existing room: "
+        f"{level_cfg['hint']} {room_desc}. Style accents: {style_desc}. "
+        f"{('User request: ' + note_clean + '. ') if note_clean else ''}"
+        f"{guard} Realistic contact shadows matching the room's natural light. Photorealistic, no text, no watermark."
+    )[:1800]
+
+    png_bytes, out_w, out_h = _prepare_cf_flux2_input(img_bytes)
+    last_err = ""
+    for model_id, label, extra in (
+        ("@cf/black-forest-labs/flux-2-klein-9b", "Cloudflare FLUX.2 Klein 9B (Exact Room Edit)", {}),
+        ("@cf/black-forest-labs/flux-2-dev", "Cloudflare FLUX.2 Dev (Exact Room Edit)", {"steps": "20"}),
+    ):
+        fields = {"prompt": prompt, "width": str(out_w), "height": str(out_h), **extra}
+        body, ctype = _build_multipart_form(fields, "input_image_0", "room.png", png_bytes, "image/png")
+        url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model_id}"
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={
+                "Authorization": f"Bearer {api_token}",
+                "Content-Type": ctype,
+                "User-Agent": "AAVASA-API/2.2",
+            },
+            method="POST",
         )
-    img_b64 = ((data.get("result") or {}).get("image")) if isinstance(data, dict) else None
-    if not isinstance(img_b64, str) or not img_b64:
-        raise HTTPException(status_code=502, detail="Cloudflare Workers AI returned no image.")
-    return base64.b64decode(img_b64), "image/jpeg", "Cloudflare Workers AI FLUX.1 Schnell"
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                raw = resp.read()
+                ctype_r = resp.headers.get("Content-Type") or ""
+                if "json" in ctype_r.lower():
+                    js = json.loads(raw.decode("utf-8"))
+                    img_b64 = (js.get("result") or {}).get("image")
+                    if img_b64:
+                        return base64.b64decode(img_b64), "image/jpeg", label
+                elif raw and len(raw) > 5000 and "image" in ctype_r.lower():
+                    return raw, ctype_r, label
+        except urllib.error.HTTPError as exc:
+            last_err = f"HTTP {exc.code}: {exc.read().decode('utf-8', errors='replace')[:200]}"
+            if exc.code in (401, 403, 429):
+                raise HTTPException(status_code=exc.code, detail=f"Cloudflare Workers AI error ({last_err})")
+        except Exception as exc:
+            last_err = str(exc)
+
+    raise HTTPException(status_code=502, detail=f"Cloudflare FLUX.2 edit failed: {last_err}")
 
 
 def _generate_via_colab(
@@ -873,12 +944,11 @@ def register_staging_routes(
             out_bytes, out_mime, provider_label = _generate_via_replicate(cfg["replicate_token"], img_bytes, mime, prompt)
             source = "ai_replicate"
         elif cfg["cf_account_id"] and cfg["cf_api_token"]:
-            scene_desc = _describe_room_with_gemini(cfg["gemini_key"], img_bytes, mime, room_type)
             out_bytes, out_mime, provider_label = _generate_via_cloudflare_ai(
-                cfg["cf_account_id"], cfg["cf_api_token"], room_type, style, furnish_level, custom_note, scene_desc
+                cfg["cf_account_id"], cfg["cf_api_token"], img_bytes, room_type, style, furnish_level, custom_note
             )
             source = "ai_cloudflare"
-            concept_note = " · Style concept (approx. layout matched via Gemini Vision)"
+            concept_note = " · Preserves original walls, paint, tiles, ceiling & fixtures"
         elif cfg["colab_url"]:
             out_bytes, out_mime, provider_label = _generate_via_colab(
                 cfg["colab_url"], img_bytes, mime, room_type, style, strength=level_cfg["strength"]

@@ -319,7 +319,7 @@ export function VirtualStagingStudio({
             {statusInfo?.furnish_mode === 'fal' || statusInfo?.furnish_mode === 'replicate'
               ? '24/7 Cloud Staging Live'
               : statusInfo?.furnish_mode === 'cloudflare'
-              ? '24/7 Free AI Live (Cloudflare)'
+              ? '24/7 Free Exact Staging (FLUX.2)'
               : statusInfo?.furnish_mode === 'colab'
               ? 'Colab T4 GPU Connected (HD)'
               : 'Add Cloudflare Free Key or Pair Photo'}
