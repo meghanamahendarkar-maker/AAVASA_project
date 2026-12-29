@@ -185,16 +185,8 @@ export function VirtualStagingStudio({
   const handleGenerate = async () => {
     if (!activePhotoUrl) return;
     setGenerating(true);
-    let roomToUse =
-      roomTypesByUrl[activePhotoUrl] ||
-      builderLabelsByUrl[activePhotoUrl] ||
-      items.find((i) => i.original_url === activePhotoUrl)?.room_type;
-    if (!roomToUse && statusInfo?.room_detect_provider?.includes('Gemini')) {
-      const detected = await handleAutoDetect();
-      roomToUse = detected || activeRoomType;
-    }
-    roomToUse = roomToUse || activeRoomType;
-    setStatusMsg(`Designing ${selectedStyle} ${roomToUse} via cloud AI…`);
+    const roomToUse = activeRoomType;
+    setStatusMsg(`Designing ${selectedStyle} ${roomToUse} (${FURNISH_LEVELS.find((l) => l.id === furnishLevel)?.label || 'Full Makeover'})…`);
     try {
       const created = await apiRequest<StagingItem>('/staging/furnish', {
         method: 'POST',

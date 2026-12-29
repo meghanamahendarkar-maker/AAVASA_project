@@ -216,6 +216,9 @@ def _http_json(
             return exc.code, json.loads(raw), raw
         except Exception:
             return exc.code, {}, raw
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        msg = f"Upstream server unreachable: {exc}"
+        return 503, {"detail": msg}, msg
 
 
 def _download_bytes(url: str, timeout: int = 60) -> tuple[bytes, str]:
@@ -481,6 +484,14 @@ def _generate_via_colab(
         return base64.b64decode(d2["image_base64"]), str(d2.get("mime_type") or "image/jpeg"), "Legacy Colab T4 GPU"
 
     if status >= 400 or not data.get("job_id"):
+        if status == 503:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "Colab GPU tunnel is currently offline (free tunnels disconnect after a while). "
+                    "Re-run the Pinggy cell in Colab and update COLAB_STAGING_URL, or add FAL_KEY for 24/7 generation."
+                ),
+            )
         raise HTTPException(status_code=502, detail=f"Colab tunnel returned HTTP {status}: {raw[:160]}")
 
     job_id = data["job_id"]
