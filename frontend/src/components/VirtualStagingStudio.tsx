@@ -41,6 +41,12 @@ export const ROOM_TYPES = [
   'Study',
 ] as const;
 
+export const FURNISH_LEVELS = [
+  { id: 'subtle', label: 'Subtle Refresh', desc: 'Light decor & accents' },
+  { id: 'balanced', label: 'Balanced Furnished', desc: 'Core furniture layout' },
+  { id: 'full', label: 'Full Makeover', desc: 'Complete styled room' },
+] as const;
+
 export interface StagingItem {
   id: string;
   property_id: number;
@@ -50,6 +56,7 @@ export interface StagingItem {
   furnished_url: string;
   status: 'pending' | 'approved' | 'rejected';
   source: string;
+  created_by?: number | null;
   note?: string;
   created_at: string;
 }
@@ -75,6 +82,8 @@ export function VirtualStagingStudio({
   const photos = property.images || [];
   const [selectedPhotoIdx, setSelectedPhotoIdx] = useState(0);
   const [selectedStyle, setSelectedStyle] = useState<string>('Luxury');
+  const [furnishLevel, setFurnishLevel] = useState<'subtle' | 'balanced' | 'full'>('full');
+  const [customWish, setCustomWish] = useState('');
   const [viewMode, setViewMode] = useState<'slider' | 'split'>('slider');
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [roomTypesByUrl, setRoomTypesByUrl] = useState<Record<string, string>>({});
@@ -189,6 +198,8 @@ export function VirtualStagingStudio({
           original_url: activePhotoUrl,
           room_type: roomToUse,
           style: selectedStyle,
+          furnish_level: furnishLevel,
+          custom_note: customWish.trim(),
           auto_approve: mode === 'admin',
         }),
       });
@@ -197,9 +208,11 @@ export function VirtualStagingStudio({
       setStatusMsg(
         created.status === 'approved'
           ? `Generated & approved ${selectedStyle} ${roomToUse}!`
-          : `Saved ${selectedStyle} ${roomToUse} (pending Admin approval).`,
+          : mode === 'customer'
+          ? `Saved ${selectedStyle} ${roomToUse} to your personal previews!`
+          : `Saved ${selectedStyle} ${roomToUse} (pending Admin review for public listing).`,
       );
-      onNotify?.(`AI ${selectedStyle} furnishing created!`);
+      onNotify?.(`Your ${selectedStyle} preview is ready!`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Generation failed';
       setStatusMsg(msg);
@@ -305,8 +318,10 @@ export function VirtualStagingStudio({
             />
             {isProductionReady
               ? '24/7 Cloud Staging Live'
+              : statusInfo?.furnish_mode === 'colab'
+              ? 'Colab T4 GPU Connected (HD)'
               : statusInfo?.room_detect_provider?.includes('Gemini')
-              ? 'Room AI Live · Image Key Pending Billing'
+              ? 'Room AI Live · Image Key Pending'
               : 'Add AI Key or Pair Photo'}
           </span>
         </div>
@@ -402,9 +417,34 @@ export function VirtualStagingStudio({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
-          <span className="text-stone">
-            <strong className="text-gold-light">{selectedStyle}:</strong> {STYLE_NOTES[selectedStyle]}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="uppercase tracking-wider text-stone">Furnish:</span>
+            <div className="flex flex-wrap gap-1">
+              {FURNISH_LEVELS.map((lvl) => (
+                <button
+                  key={lvl.id}
+                  type="button"
+                  title={lvl.desc}
+                  onClick={() => setFurnishLevel(lvl.id)}
+                  className={`rounded-md border px-2 py-0.5 transition ${
+                    furnishLevel === lvl.id
+                      ? 'border-gold/70 bg-gold/20 text-gold-light'
+                      : 'border-ivory/15 text-stone hover:border-ivory/30 hover:text-ivory'
+                  }`}
+                >
+                  {lvl.label}
+                </button>
+              ))}
+            </div>
+            <input
+              type="text"
+              value={customWish}
+              onChange={(e) => setCustomWish(e.target.value)}
+              maxLength={200}
+              placeholder="Optional wish: e.g. cream L-sofa, warm rug, tall plant…"
+              className="w-60 rounded-md border border-ivory/15 bg-[#16161D] px-2.5 py-1 text-[10px] text-ivory placeholder:text-stone/60 outline-none focus:border-gold/50 sm:w-72"
+            />
+          </div>
           {activeStaged && (
             <div className="flex flex-wrap items-center gap-1.5">
               <button
@@ -508,7 +548,7 @@ export function VirtualStagingStudio({
               className="h-full w-full object-contain"
             />
             <span className="absolute right-3 top-3 rounded-full border border-gold/40 bg-obsidian/85 px-3 py-1 text-[10px] font-medium tracking-wider text-gold-light backdrop-blur">
-              {selectedStyle.toUpperCase()} · {activeStaged.status.toUpperCase()}
+              {selectedStyle.toUpperCase()} · {activeStaged.status === 'pending' && mode === 'customer' ? 'YOUR PREVIEW' : activeStaged.status.toUpperCase()}
             </span>
           </div>
         </div>
@@ -580,7 +620,7 @@ export function VirtualStagingStudio({
                 ORIGINAL (EMPTY)
               </span>
               <span className="pointer-events-none absolute right-4 top-4 rounded-full border border-gold/40 bg-obsidian/80 px-3 py-1 text-[10px] font-medium tracking-wider text-gold-light backdrop-blur">
-                {selectedStyle.toUpperCase()} · {activeStaged.status.toUpperCase()}
+                {selectedStyle.toUpperCase()} · {activeStaged.status === 'pending' && mode === 'customer' ? 'YOUR PREVIEW' : activeStaged.status.toUpperCase()}
               </span>
 
               {/* Quick snap controls */}
@@ -607,23 +647,25 @@ export function VirtualStagingStudio({
           ) : (
             <div className="pointer-events-none absolute bottom-4 left-1/2 z-10 max-w-md -translate-x-1/2 rounded-xl border border-gold/30 bg-obsidian/85 px-4 py-2.5 text-center text-[11px] text-ivory backdrop-blur-md">
               No <strong>{selectedStyle}</strong> furnished version for this photo yet.
-              {isProductionReady
-                ? ` Click "Generate ${selectedStyle}" above for a 24/7 cloud render.`
+              {isProductionReady || statusInfo?.furnish_mode === 'colab'
+                ? ` Pick your furnish level & optional wish, then click "Generate ${selectedStyle}".`
                 : mode !== 'customer'
-                ? ` Click "Generate ${selectedStyle}" once your cloud image API key is billed, or click "Pair Photo" to attach a furnished room.`
-                : ' Approved furnished previews will appear here once reviewed by AAVASA Admin.'}
+                ? ` Click "Generate ${selectedStyle}" once your cloud AI key/Colab link is active, or click "Pair Photo" to attach a furnished room.`
+                : ' Pick your style, furnish level, and click Generate whenever an AI engine is connected.'}
             </div>
           )}
         </div>
       )}
 
-      {/* Admin / Builder Review Strip */}
-      {mode !== 'customer' && activeStaged && (
+      {/* Admin / Builder Review Strip OR Customer Personal Preview Controls */}
+      {activeStaged && (mode !== 'customer' || activeStaged.status === 'pending') && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-ivory/[0.08] bg-[#14141B] px-5 py-3 text-xs">
           <span className="text-stone">
             Room: <strong className="text-ivory">{activeStaged.room_type}</strong> · Style:{' '}
             <strong className="text-gold-light">{activeStaged.style}</strong> · Status:{' '}
-            <strong className="uppercase text-ivory">{activeStaged.status}</strong>
+            <strong className="uppercase text-ivory">
+              {mode === 'customer' ? 'Your Personal Preview' : activeStaged.status}
+            </strong>
             {activeStaged.note && (
               <span className="ml-2 text-[10px] text-stone/80">({activeStaged.note})</span>
             )}

@@ -122,11 +122,32 @@ class AnalyzeIn(BaseModel):
     image_url: str
 
 
+FURNISH_LEVELS: dict[str, dict[str, Any]] = {
+    "subtle": {
+        "label": "Subtle Refresh",
+        "strength": 0.58,
+        "hint": "Add light minimal accents, decor, and soft styling while keeping the room airy and open.",
+    },
+    "balanced": {
+        "label": "Balanced Furnished",
+        "strength": 0.72,
+        "hint": "Place essential, properly scaled furniture (main seating or bed, table, rug, lamp, plant) with comfortable open walkways.",
+    },
+    "full": {
+        "label": "Full Makeover",
+        "strength": 0.78,
+        "hint": "Fully furnish the entire empty room floor with a complete cohesive designer layout: primary furniture set, rug, lighting, curtains, wall art, coffee/side tables, and plants.",
+    },
+}
+
+
 class FurnishIn(BaseModel):
     property_id: int
     original_url: str
     room_type: str = "Living Room"
-    style: str = "Scandinavian"
+    style: str = "Luxury"
+    furnish_level: str = "full"
+    custom_note: Optional[str] = ""
     auto_approve: bool = False
 
 
@@ -229,12 +250,20 @@ def _extract_gemini_image(data: dict[str, Any]) -> Optional[tuple[bytes, str]]:
     return None
 
 
-def _build_staging_prompt(room_type: str, style: str) -> str:
+def _build_staging_prompt(
+    room_type: str,
+    style: str,
+    furnish_level: str = "full",
+    custom_note: str = "",
+) -> str:
     room_desc = ROOM_FURNITURE_HINTS.get(room_type, ROOM_FURNITURE_HINTS["Living Room"])
     style_desc = STYLE_PROMPTS.get(style, STYLE_PROMPTS["Scandinavian"])
+    level_cfg = FURNISH_LEVELS.get(furnish_level, FURNISH_LEVELS["full"])
+    note_clean = (custom_note or "").strip()[:200]
+    note_part = f" User preference: {note_clean}." if note_clean else ""
     return (
         f"Virtually stage this EXACT empty {room_type.lower()} photograph in {style} interior style ({style_desc}). "
-        f"Add thoughtfully placed furniture: {room_desc}. {ARCHITECTURAL_RULES}"
+        f"{level_cfg['hint']} Add thoughtfully placed furniture: {room_desc}.{note_part} {ARCHITECTURAL_RULES}"
     )
 
 
@@ -417,7 +446,14 @@ def _generate_via_gemini(api_key: str, img_bytes: bytes, mime: str, prompt: str)
     return out[0], out[1], "Google Gemini Nano Banana 2.1"
 
 
-def _generate_via_colab(colab_url: str, img_bytes: bytes, mime: str, room_type: str, style: str) -> tuple[bytes, str, str]:
+def _generate_via_colab(
+    colab_url: str,
+    img_bytes: bytes,
+    mime: str,
+    room_type: str,
+    style: str,
+    strength: float = 0.78,
+) -> tuple[bytes, str, str]:
     tunnel_hdrs = {
         "bypass-tunnel-reminder": "true",
         "X-Pinggy-No-Screen": "true",
@@ -429,7 +465,7 @@ def _generate_via_colab(colab_url: str, img_bytes: bytes, mime: str, room_type: 
         "room_type": room_type,
         "style": style,
         "steps": 30,
-        "strength": 0.78,
+        "strength": max(0.45, min(0.78, float(strength))),
         "target_hd": 1920,
     }
     status, data, raw = _http_json(f"{colab_url}/furnish-start", method="POST", payload=payload, headers=tunnel_hdrs, timeout=45)
@@ -565,10 +601,12 @@ def register_staging_routes(
             params.append(property_id)
 
         if user["role"] == "customer" or not allow_pending:
-            clauses.append("s.status = 'approved'")
-        elif user["role"] == "builder":
-            clauses.append("(s.status = 'approved' OR p.builder_id = ?)")
+            # Customers always see approved photos PLUS their own generated previews
+            clauses.append("(s.status = 'approved' OR s.created_by = ?)")
             params.append(user["id"])
+        elif user["role"] == "builder":
+            clauses.append("(s.status = 'approved' OR p.builder_id = ? OR s.created_by = ?)")
+            params.extend([user["id"], user["id"]])
 
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with get_db() as db:
@@ -666,8 +704,11 @@ def register_staging_routes(
                 raise HTTPException(status_code=404, detail="Property not found.")
 
         room_type = payload.room_type if payload.room_type in ROOM_FURNITURE_HINTS else "Living Room"
-        style = payload.style if payload.style in STYLE_PROMPTS else "Scandinavian"
-        prompt = _build_staging_prompt(room_type, style)
+        style = payload.style if payload.style in STYLE_PROMPTS else "Luxury"
+        furnish_level = payload.furnish_level if payload.furnish_level in FURNISH_LEVELS else "full"
+        level_cfg = FURNISH_LEVELS[furnish_level]
+        custom_note = (payload.custom_note or "").strip()[:200]
+        prompt = _build_staging_prompt(room_type, style, furnish_level, custom_note)
         img_bytes, mime = _load_image_bytes(payload.original_url, upload_dir_getter)
 
         # Automatic 24/7 production priority chain (zero Colab tunnels needed!)
@@ -678,7 +719,9 @@ def register_staging_routes(
             out_bytes, out_mime, provider_label = _generate_via_replicate(cfg["replicate_token"], img_bytes, mime, prompt)
             source = "ai_replicate"
         elif cfg["colab_url"]:
-            out_bytes, out_mime, provider_label = _generate_via_colab(cfg["colab_url"], img_bytes, mime, room_type, style)
+            out_bytes, out_mime, provider_label = _generate_via_colab(
+                cfg["colab_url"], img_bytes, mime, room_type, style, strength=level_cfg["strength"]
+            )
             source = "ai_colab"
         else:
             out_bytes, out_mime, provider_label = _generate_via_gemini(cfg["gemini_key"], img_bytes, mime, prompt)
@@ -688,6 +731,7 @@ def register_staging_routes(
         rec_status = "approved" if (user["role"] == "admin" and payload.auto_approve) else "pending"
         rec_id = secrets.token_hex(8)
         created_at = now_iso()
+        note_text = f"{level_cfg['label']} via {provider_label}" + (f" · {custom_note}" if custom_note else "")
 
         with get_db() as db:
             db.execute(
@@ -696,7 +740,7 @@ def register_staging_routes(
                 (id, property_id, original_url, room_type, style, furnished_url, status, source, created_by, note, created_at)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?)
                 """,
-                (rec_id, payload.property_id, payload.original_url, room_type, style, furnished_url, rec_status, source, user["id"], f"Generated via {provider_label}", created_at),
+                (rec_id, payload.property_id, payload.original_url, room_type, style, furnished_url, rec_status, source, user["id"], note_text, created_at),
             )
         return {
             "id": rec_id,
@@ -707,7 +751,8 @@ def register_staging_routes(
             "furnished_url": furnished_url,
             "status": rec_status,
             "source": source,
-            "note": f"Generated via {provider_label}",
+            "created_by": user["id"],
+            "note": note_text,
             "created_at": created_at,
         }
 
@@ -785,7 +830,7 @@ def register_staging_routes(
     @app.delete("/api/staging/item/{staging_id}")
     def staging_delete(
         staging_id: str,
-        user: dict[str, Any] = Depends(require_role("builder", "admin")),
+        user: dict[str, Any] = Depends(get_current_user),
     ):
         with get_db() as db:
             row = db.execute(
@@ -798,7 +843,10 @@ def register_staging_routes(
             ).fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="Staging record not found.")
-            if user["role"] == "builder" and row["builder_id"] != user["id"]:
+            if user["role"] == "customer":
+                if row["created_by"] != user["id"] or row["status"] == "approved":
+                    raise HTTPException(status_code=403, detail="You can only delete your own preview photos.")
+            elif user["role"] == "builder" and row["builder_id"] != user["id"] and row["created_by"] != user["id"]:
                 raise HTTPException(status_code=403, detail="You can only delete staging photos from your own listings.")
             db.execute("DELETE FROM room_stagings WHERE id = ?", (staging_id,))
             if user["role"] == "admin":
