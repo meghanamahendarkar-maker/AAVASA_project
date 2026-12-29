@@ -160,6 +160,11 @@ class ManualPairIn(BaseModel):
     auto_approve: bool = False
 
 
+class RoomLabelIn(BaseModel):
+    image_url: str
+    room_type: str
+
+
 class ReviewStagingIn(BaseModel):
     id: str
     status: str
@@ -532,6 +537,16 @@ def register_staging_routes(
             )
             db.execute("CREATE INDEX IF NOT EXISTS idx_stagings_property ON room_stagings(property_id);")
             db.execute("CREATE INDEX IF NOT EXISTS idx_stagings_status ON room_stagings(status);")
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS room_photo_labels (
+                    image_url TEXT PRIMARY KEY,
+                    room_type TEXT NOT NULL,
+                    set_by INTEGER,
+                    updated_at TEXT NOT NULL
+                );
+                """
+            )
 
             # One-time non-destructive migration from legacy JSON file in the active DB folder
             legacy_json_path = legacy_json_getter()
@@ -585,6 +600,39 @@ def register_staging_routes(
     @app.get("/api/staging/status")
     def staging_status(user: dict[str, Any] = Depends(get_current_user)):
         return staging_health_summary()
+
+    @app.get("/api/staging/labels")
+    def staging_get_labels(user: dict[str, Any] = Depends(get_current_user)):
+        with get_db() as db:
+            rows = db.execute("SELECT image_url, room_type FROM room_photo_labels").fetchall()
+        return {str(r["image_url"]): str(r["room_type"]) for r in rows}
+
+    @app.post("/api/staging/label")
+    def staging_set_label(
+        payload: RoomLabelIn,
+        user: dict[str, Any] = Depends(require_role("builder", "admin")),
+    ):
+        if payload.room_type not in ROOM_FURNITURE_HINTS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid room type. Choose one of: {', '.join(ROOM_FURNITURE_HINTS.keys())}",
+            )
+        img_url = (payload.image_url or "").strip()
+        if not img_url:
+            raise HTTPException(status_code=400, detail="image_url is required.")
+        with get_db() as db:
+            db.execute(
+                """
+                INSERT INTO room_photo_labels (image_url, room_type, set_by, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(image_url) DO UPDATE SET
+                    room_type = excluded.room_type,
+                    set_by = excluded.set_by,
+                    updated_at = excluded.updated_at
+                """,
+                (img_url, payload.room_type, user["id"], now_iso()),
+            )
+        return {"image_url": img_url, "room_type": payload.room_type}
 
     @app.get("/api/staging/list")
     def staging_list(
@@ -702,8 +750,17 @@ def register_staging_routes(
             prop = db.execute("SELECT id, builder_id FROM properties WHERE id = ?", (payload.property_id,)).fetchone()
             if not prop:
                 raise HTTPException(status_code=404, detail="Property not found.")
+            lbl_row = db.execute(
+                "SELECT room_type FROM room_photo_labels WHERE image_url = ?",
+                (payload.original_url,),
+            ).fetchone()
 
-        room_type = payload.room_type if payload.room_type in ROOM_FURNITURE_HINTS else "Living Room"
+        builder_room = str(lbl_row["room_type"]) if lbl_row else None
+        room_type = (
+            payload.room_type
+            if payload.room_type in ROOM_FURNITURE_HINTS and (not builder_room or payload.room_type != "Living Room" or builder_room == "Living Room")
+            else (builder_room or "Living Room")
+        )
         style = payload.style if payload.style in STYLE_PROMPTS else "Luxury"
         furnish_level = payload.furnish_level if payload.furnish_level in FURNISH_LEVELS else "full"
         level_cfg = FURNISH_LEVELS[furnish_level]

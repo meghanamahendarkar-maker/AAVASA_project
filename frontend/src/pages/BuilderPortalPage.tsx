@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Building2,
   LayoutDashboard,
@@ -10,8 +10,19 @@ import { PortalShell } from '../components/PortalShell';
 import { LocationPickerMap } from '../components/LocationPickerMap';
 import { VirtualStagingStudio } from '../components/VirtualStagingStudio';
 import { useApp } from '../context/AppContext';
+import { apiRequest } from '../lib/api';
 import { formatCompactPrice } from '../lib/format';
 import { geocodePlace } from '../lib/geocoding';
+
+const BUILDER_ROOM_INPUTS = [
+  { key: 'Living Room', desc: 'Hall, sofa area, balcony doors, TV wall', primary: true },
+  { key: 'Bedroom', desc: 'Master / guest bedrooms (separate from living room!)', primary: true },
+  { key: 'Kitchen', desc: 'Cabinets, counter, sink, utility area', primary: false },
+  { key: 'Bathroom', desc: 'Washrooms, vanity, shower area', primary: false },
+  { key: 'Dining Room', desc: 'Dining space (if separate)', primary: false },
+  { key: 'Balcony', desc: 'Outdoor balcony / terrace view', primary: false },
+  { key: 'Study', desc: 'Home office / study room', primary: false },
+] as const;
 
 const TABS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -61,9 +72,29 @@ export function BuilderPortalPage() {
   const [videoUrl, setVideoUrl] = useState('');
   const [floorPlanUrl, setFloorPlanUrl] = useState('');
   const [uploadedImages, setUploadedImages] = useState<string[]>([]);
+  const [roomLabels, setRoomLabels] = useState<Record<string, string>>({});
   const floorPlanInputRef = useRef<HTMLInputElement | null>(null);
-  const photosInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const roomInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  useEffect(() => {
+    void apiRequest<Record<string, string>>('/staging/labels')
+      .then((labels) => setRoomLabels(labels || {}))
+      .catch(() => {});
+  }, [activeTab]);
+
+  const assignRoomLabel = async (imageUrl: string, roomType: string) => {
+    setRoomLabels((prev) => ({ ...prev, [imageUrl]: roomType }));
+    try {
+      await apiRequest('/staging/label', {
+        method: 'POST',
+        body: JSON.stringify({ image_url: imageUrl, room_type: roomType }),
+      });
+      notify(`Tagged photo as ${roomType}.`, 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not save room tag', 'danger');
+    }
+  };
 
   const openNewFlatForm = () => {
     setEditingId(null);
@@ -173,6 +204,24 @@ export function BuilderPortalPage() {
     setVideoUrl('');
     setUploadedImages([]);
     setActiveTab('listings');
+  };
+
+  const handleRoomPhotos = async (files: FileList | null, roomType: string) => {
+    if (!files) return;
+    for (const f of Array.from(files)) {
+      try {
+        const res = await uploadMediaFile(f, 'photo', editingId ?? undefined);
+        setUploadedImages((prev) => [...prev, res.url]);
+        setRoomLabels((prev) => ({ ...prev, [res.url]: roomType }));
+        await apiRequest('/staging/label', {
+          method: 'POST',
+          body: JSON.stringify({ image_url: res.url, room_type: roomType }),
+        });
+        notify(`Uploaded "${f.name}" as ${roomType}.`);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Upload failed', 'danger');
+      }
+    }
   };
 
   const handleFiles = async (files: FileList | null, forcedType?: 'photo' | 'floorplan' | 'video') => {
@@ -375,71 +424,153 @@ export function BuilderPortalPage() {
             </label>
           </div>
 
-          {/* Real Photos & Floor Plan Upload Controls */}
-          <div className="grid gap-3.5 border-t border-ivory/[0.08] pt-4 sm:grid-cols-2">
-            <div className="rounded-xl border border-dashed border-ivory/20 bg-surface p-4 text-xs">
-              <div className="flex items-center justify-between">
-                <span className="font-medium text-ivory">Room Photos ({uploadedImages.length})</span>
-                {uploadedImages.length > 0 && <span className="text-[10px] text-emerald-300">Ready ✓</span>}
-              </div>
-              <p className="mt-0.5 text-[10px] text-stone">Upload clear JPG, PNG, or WEBP photographs of the rooms.</p>
-              {uploadedImages.length > 0 && (
-                <div className="mt-2.5 flex flex-wrap gap-1.5">
-                  {uploadedImages.map((imgUrl, idx) => (
-                    <div key={`${imgUrl}-${idx}`} className="group relative h-12 w-14 overflow-hidden rounded-md border border-ivory/15">
-                      <img src={imgUrl} alt="" className="h-full w-full object-cover" />
-                      <button
-                        type="button"
-                        onClick={() => setUploadedImages((prev) => prev.filter((_, i) => i !== idx))}
-                        className="absolute right-0.5 top-0.5 rounded-full bg-black/80 px-1 text-[9px] text-white opacity-90 hover:bg-red-500"
-                        title="Remove photo"
-                      >
-                        ×
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-              <button
-                type="button"
-                onClick={() => photosInputRef.current?.click()}
-                className="btn-ghost mt-3 px-3 py-1.5 text-[11px]"
-              >
-                <Upload className="h-3.5 w-3.5 text-gold" /> Upload Photos
-              </button>
-              <input
-                ref={photosInputRef}
-                type="file"
-                multiple
-                accept="image/*"
-                className="hidden"
-                onChange={(e) => handleFiles(e.target.files, 'photo')}
-              />
+          {/* Separate Room-by-Room Photo Inputs (100% accurate — no AI confusion!) */}
+          <div className="space-y-3 border-t border-ivory/[0.08] pt-4">
+            <div>
+              <h3 className="text-xs font-medium uppercase tracking-[0.16em] text-gold">
+                Room Photos — Upload Separately
+              </h3>
+              <p className="mt-0.5 text-[10px] text-stone">
+                Upload Living Room and Bedroom photos in their own separate boxes below so AI always stages the right furniture.
+              </p>
             </div>
 
-            <div className="rounded-xl border border-dashed border-gold/45 bg-gold/[0.04] p-4 text-xs">
-              <div className="flex items-center justify-between">
-                <span className="font-medium text-gold-light">Floor Plan (PDF or Image)</span>
-                {floorPlanUrl && <span className="text-[10px] text-emerald-300">Attached ✓</span>}
+            <div className="grid gap-3 sm:grid-cols-2">
+              {BUILDER_ROOM_INPUTS.map((room) => {
+                const roomPhotos = uploadedImages.filter((u) => roomLabels[u] === room.key);
+                return (
+                  <div
+                    key={room.key}
+                    className={`rounded-xl border border-dashed p-3.5 text-xs ${
+                      room.primary
+                        ? 'border-gold/50 bg-gold/[0.04]'
+                        : 'border-ivory/20 bg-surface'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={`font-medium ${room.primary ? 'text-gold-light' : 'text-ivory'}`}>
+                        {room.key} Photos ({roomPhotos.length})
+                      </span>
+                      {roomPhotos.length > 0 && (
+                        <span className="text-[10px] text-emerald-300">Ready ✓</span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-[10px] text-stone">{room.desc}</p>
+
+                    {roomPhotos.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {roomPhotos.map((imgUrl, idx) => (
+                          <div
+                            key={`${imgUrl}-${idx}`}
+                            className="group relative h-12 w-14 overflow-hidden rounded-md border border-ivory/20"
+                          >
+                            <img src={imgUrl} alt={room.key} className="h-full w-full object-cover" />
+                            <button
+                              type="button"
+                              onClick={() => setUploadedImages((prev) => prev.filter((u) => u !== imgUrl))}
+                              className="absolute right-0.5 top-0.5 rounded-full bg-black/80 px-1 text-[9px] text-white hover:bg-red-500"
+                              title="Remove photo"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => roomInputRefs.current[room.key]?.click()}
+                      className={`${room.primary ? 'btn-outline-gold' : 'btn-ghost'} mt-2.5 px-3 py-1.5 text-[11px]`}
+                    >
+                      <Upload className="h-3.5 w-3.5" /> Add {room.key}
+                    </button>
+                    <input
+                      ref={(el) => {
+                        roomInputRefs.current[room.key] = el;
+                      }}
+                      type="file"
+                      multiple
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        void handleRoomPhotos(e.target.files, room.key);
+                        e.target.value = '';
+                      }}
+                    />
+                  </div>
+                );
+              })}
+
+              {/* Floor Plan Upload */}
+              <div className="rounded-xl border border-dashed border-gold/45 bg-gold/[0.04] p-3.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-gold-light">Floor Plan (PDF or Image)</span>
+                  {floorPlanUrl && <span className="text-[10px] text-emerald-300">Attached ✓</span>}
+                </div>
+                <p className="mt-0.5 truncate text-[10px] text-stone">
+                  {floorPlanUrl ? floorPlanUrl.split('/').pop() : 'Upload the flat floor plan'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => floorPlanInputRef.current?.click()}
+                  className="btn-outline-gold mt-2.5 px-3 py-1.5 text-[11px]"
+                >
+                  <Upload className="h-3.5 w-3.5" /> {floorPlanUrl ? 'Replace Floor Plan' : 'Upload Floor Plan'}
+                </button>
+                <input
+                  ref={floorPlanInputRef}
+                  type="file"
+                  accept="image/*,.pdf"
+                  className="hidden"
+                  onChange={(e) => handleFiles(e.target.files, 'floorplan')}
+                />
               </div>
-              <p className="mt-0.5 truncate text-[10px] text-stone">
-                {floorPlanUrl ? floorPlanUrl.split('/').pop() : 'Upload the flat floor plan'}
-              </p>
-              <button
-                type="button"
-                onClick={() => floorPlanInputRef.current?.click()}
-                className="btn-outline-gold mt-3 px-3 py-1.5 text-[11px]"
-              >
-                <Upload className="h-3.5 w-3.5" /> {floorPlanUrl ? 'Replace Floor Plan' : 'Upload Floor Plan'}
-              </button>
-              <input
-                ref={floorPlanInputRef}
-                type="file"
-                accept="image/*,.pdf"
-                className="hidden"
-                onChange={(e) => handleFiles(e.target.files, 'floorplan')}
-              />
             </div>
+
+            {/* Existing untagged photos (legacy listings) */}
+            {uploadedImages.some((u) => !roomLabels[u]) && (
+              <div className="rounded-xl border border-amber-400/35 bg-amber-500/[0.06] p-3.5 text-xs">
+                <div className="font-medium text-amber-200">
+                  Untagged Photos ({uploadedImages.filter((u) => !roomLabels[u]).length}) — Pick the Room Type
+                </div>
+                <p className="mt-0.5 text-[10px] text-stone">
+                  These older photos were uploaded before separate room inputs. Select whether each is a Living Room, Bedroom, etc.
+                </p>
+                <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
+                  {uploadedImages
+                    .filter((u) => !roomLabels[u])
+                    .map((imgUrl, idx) => (
+                      <div
+                        key={`${imgUrl}-${idx}`}
+                        className="flex items-center gap-2 rounded-lg border border-ivory/15 bg-obsidian/60 p-2"
+                      >
+                        <img src={imgUrl} alt="" className="h-11 w-14 rounded object-cover" />
+                        <select
+                          defaultValue=""
+                          onChange={(e) => {
+                            if (e.target.value) void assignRoomLabel(imgUrl, e.target.value);
+                          }}
+                          className="input-luxury py-1.5 text-[11px]"
+                        >
+                          <option value="">Choose room…</option>
+                          {BUILDER_ROOM_INPUTS.map((r) => (
+                            <option key={r.key} value={r.key}>{r.key}</option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => setUploadedImages((prev) => prev.filter((u) => u !== imgUrl))}
+                          className="rounded px-1.5 py-0.5 text-xs text-stone hover:text-red-300"
+                          title="Remove photo"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2">

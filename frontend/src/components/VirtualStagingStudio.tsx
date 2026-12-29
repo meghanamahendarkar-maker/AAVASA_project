@@ -87,6 +87,7 @@ export function VirtualStagingStudio({
   const [viewMode, setViewMode] = useState<'slider' | 'split'>('slider');
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [roomTypesByUrl, setRoomTypesByUrl] = useState<Record<string, string>>({});
+  const [builderLabelsByUrl, setBuilderLabelsByUrl] = useState<Record<string, string>>({});
   const [roomReasonByUrl, setRoomReasonByUrl] = useState<Record<string, string>>({});
   const [items, setItems] = useState<StagingItem[]>([]);
   const [statusInfo, setStatusInfo] = useState<StagingStatus | null>(null);
@@ -101,6 +102,7 @@ export function VirtualStagingStudio({
   const activePhotoUrl = photos[selectedPhotoIdx] || photos[0] || '';
   const activeRoomType =
     roomTypesByUrl[activePhotoUrl] ||
+    builderLabelsByUrl[activePhotoUrl] ||
     items.find((i) => i.original_url === activePhotoUrl)?.room_type ||
     'Living Room';
 
@@ -110,14 +112,16 @@ export function VirtualStagingStudio({
 
   const loadStaging = async () => {
     try {
-      const [st, list] = await Promise.all([
+      const [st, list, labels] = await Promise.all([
         apiRequest<StagingStatus>('/staging/status'),
         apiRequest<StagingItem[]>(
           `/staging/list?property_id=${property.id}&include_pending=${mode !== 'customer'}`,
         ),
+        apiRequest<Record<string, string>>('/staging/labels').catch(() => ({})),
       ]);
       setStatusInfo(st);
       setItems(list);
+      setBuilderLabelsByUrl(labels || {});
     } catch {
       // ignore initial auth race
     }
@@ -183,6 +187,7 @@ export function VirtualStagingStudio({
     setGenerating(true);
     let roomToUse =
       roomTypesByUrl[activePhotoUrl] ||
+      builderLabelsByUrl[activePhotoUrl] ||
       items.find((i) => i.original_url === activePhotoUrl)?.room_type;
     if (!roomToUse && statusInfo?.room_detect_provider?.includes('Gemini')) {
       const detected = await handleAutoDetect();
@@ -489,9 +494,11 @@ export function VirtualStagingStudio({
           )}
         </div>
 
-        {roomReasonByUrl[activePhotoUrl] && (
+        {(roomReasonByUrl[activePhotoUrl] || builderLabelsByUrl[activePhotoUrl]) && (
           <div className="text-[10px] text-gold-light">
-            AI Room Check: {roomReasonByUrl[activePhotoUrl]}
+            {roomReasonByUrl[activePhotoUrl]
+              ? `Room Check: ${roomReasonByUrl[activePhotoUrl]}`
+              : `Builder-tagged room: ${builderLabelsByUrl[activePhotoUrl]} (verified)`}
           </div>
         )}
 
@@ -499,7 +506,10 @@ export function VirtualStagingStudio({
         <div className="flex gap-2 overflow-x-auto pb-1">
           {photos.map((url, idx) => {
             const count = items.filter((i) => i.original_url === url).length;
-            const rt = roomTypesByUrl[url] || items.find((i) => i.original_url === url)?.room_type;
+            const rt =
+              roomTypesByUrl[url] ||
+              builderLabelsByUrl[url] ||
+              items.find((i) => i.original_url === url)?.room_type;
             return (
               <button
                 key={`${url}-${idx}`}
