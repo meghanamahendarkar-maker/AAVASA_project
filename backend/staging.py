@@ -255,12 +255,12 @@ def staging_health_summary() -> dict[str, Any]:
     elif cfg["replicate_token"]:
         furnish_provider = "Replicate FLUX.1 Kontext [pro] (24/7 Cloud)"
         furnish_mode = "replicate"
+    elif cfg["colab_url"]:
+        furnish_provider = "AAVASA Colab T4 GPU (RealVisXL V5.0 + 1920px HD PNG)"
+        furnish_mode = "colab"
     elif cfg["gemini_key"]:
         furnish_provider = "Google Gemini Cloud (Nano Banana 2.1 — enable billing for images)"
         furnish_mode = "gemini"
-    elif cfg["colab_url"]:
-        furnish_provider = "Legacy Colab Tunnel (temporary)"
-        furnish_mode = "colab"
     else:
         furnish_provider = "Manual Pair Photo (add FAL_KEY, REPLICATE_API_TOKEN, or billed GEMINI_API_KEY)"
         furnish_mode = "none"
@@ -418,14 +418,18 @@ def _generate_via_gemini(api_key: str, img_bytes: bytes, mime: str, prompt: str)
 
 
 def _generate_via_colab(colab_url: str, img_bytes: bytes, mime: str, room_type: str, style: str) -> tuple[bytes, str, str]:
-    tunnel_hdrs = {"bypass-tunnel-reminder": "true", "User-Agent": "AAVASA-API/2.1"}
+    tunnel_hdrs = {
+        "bypass-tunnel-reminder": "true",
+        "X-Pinggy-No-Screen": "true",
+        "User-Agent": "AAVASA-API/2.1",
+    }
     payload = {
         "image_base64": base64.b64encode(img_bytes).decode("utf-8"),
         "mime_type": mime,
         "room_type": room_type,
         "style": style,
-        "steps": 28,
-        "strength": 0.60,
+        "steps": 30,
+        "strength": 0.78,
         "target_hd": 1920,
     }
     status, data, raw = _http_json(f"{colab_url}/furnish-start", method="POST", payload=payload, headers=tunnel_hdrs, timeout=45)
@@ -673,12 +677,12 @@ def register_staging_routes(
         elif cfg["replicate_token"]:
             out_bytes, out_mime, provider_label = _generate_via_replicate(cfg["replicate_token"], img_bytes, mime, prompt)
             source = "ai_replicate"
-        elif cfg["gemini_key"]:
-            out_bytes, out_mime, provider_label = _generate_via_gemini(cfg["gemini_key"], img_bytes, mime, prompt)
-            source = "ai_gemini"
-        else:
+        elif cfg["colab_url"]:
             out_bytes, out_mime, provider_label = _generate_via_colab(cfg["colab_url"], img_bytes, mime, room_type, style)
             source = "ai_colab"
+        else:
+            out_bytes, out_mime, provider_label = _generate_via_gemini(cfg["gemini_key"], img_bytes, mime, prompt)
+            source = "ai_gemini"
 
         furnished_url = _save_staged_file(out_bytes, out_mime)
         rec_status = "approved" if (user["role"] == "admin" and payload.auto_approve) else "pending"
