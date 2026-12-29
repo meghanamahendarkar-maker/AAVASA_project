@@ -1,0 +1,29 @@
+# Separate Render Free-Tier Blueprint for AAVASA ONLY
+# Connect your dedicated AAVASA GitHub repository at https://dashboard.render.com/blueprints
+services:
+  - type: web
+    name: aavasa-api
+    env: docker
+    plan: free
+    dockerfilePath: ./backend/Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: AAVASA_SECRET_KEY
+        generateValue: true
+      - key: AAVASA_CORS_ORIGINS
+        sync: false # Set to your deployed frontend URL (e.g. https://aavasa-web.onrender.com)
+      - key: AAVASA_GOOGLE_CLIENT_ID
+        sync: false
+
+  - type: web
+    name: aavasa-web
+    env: static
+    buildCommand: cd frontend && npm ci --legacy-peer-deps && npm run build
+    staticPublishPath: ./frontend/dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: VITE_API_BASE_URL
+        sync: false # Set to https://aavasa-api.onrender.com/api

@@ -1,0 +1,176 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    background-color: #0b0b0d;
+    color: #f4efe6;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: #0b0b0d;
+    color: #f4efe6;
+    overflow-x: hidden;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+@layer utilities {
+  .glass-panel {
+    background: rgba(22, 22, 27, 0.78);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid rgba(244, 239, 230, 0.08);
+  }
+
+  .glass-panel-gold {
+    background: rgba(22, 22, 27, 0.84);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 1px solid rgba(201, 169, 110, 0.34);
+  }
+
+  .hairline {
+    border-color: rgba(244, 239, 230, 0.08);
+  }
+
+  .gold-gradient-text {
+    background: linear-gradient(120deg, #f4efe6 0%, #dfc592 48%, #c9a96e 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+
+  .btn-gold {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-gold px-5 py-2.5 text-sm font-medium text-obsidian transition hover:bg-gold-light active:scale-[0.99] disabled:opacity-50;
+  }
+
+  .btn-outline-gold {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-gold/50 bg-transparent px-5 py-2.5 text-sm font-medium text-gold-light transition hover:border-gold hover:bg-gold/10;
+  }
+
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-ivory/15 bg-white/[0.02] px-4 py-2 text-sm text-ivory/90 transition hover:border-ivory/35 hover:bg-white/[0.06];
+  }
+
+  .input-luxury {
+    @apply w-full rounded-lg border border-ivory/[0.12] bg-[#111115] px-3.5 py-2.5 text-sm text-ivory placeholder:text-stone/60 outline-none transition focus:border-gold/70 focus:ring-1 focus:ring-gold/30;
+  }
+}
+
+/* Custom subtle dark scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #0b0b0d;
+}
+::-webkit-scrollbar-thumb {
+  background: #2b2a31;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #8f774b;
+}
+
+/* Range slider champagne-gold theme */
+input[type='range'].gold-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 3px;
+  background: rgba(244, 239, 230, 0.16);
+  border-radius: 999px;
+  outline: none;
+}
+input[type='range'].gold-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #c9a96e;
+  border: 2px solid #0b0b0d;
+  box-shadow: 0 0 0 1px rgba(201, 169, 110, 0.6);
+  cursor: pointer;
+}
+
+/* Real full-color Leaflet map defaults (dark filter opt-in only) */
+.leaflet-container {
+  background: #141418 !important;
+  font-family: 'Inter', system-ui, sans-serif !important;
+}
+.leaflet-dark-tiles .leaflet-tile-pane {
+  filter: invert(96%) hue-rotate(188deg) brightness(0.72) contrast(1.06) saturate(0.28);
+}
+.aavasa-pin-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  background: #c9a96e;
+  border: 3px solid #0b0b0d;
+  box-shadow: 0 0 0 4px rgba(201, 169, 110, 0.35), 0 6px 14px rgba(0, 0, 0, 0.45);
+}
+.aavasa-price-marker {
+  background: rgba(15, 15, 20, 0.94);
+  color: #f4efe6;
+  border: 1.5px solid #c9a96e;
+  border-radius: 9999px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+}
+.aavasa-price-marker.active {
+  background: #c9a96e;
+  color: #0b0b0d;
+  border-color: #fff3d6;
+  transform: scale(1.06);
+}
+.leaflet-control-zoom a {
+  background: rgba(22, 22, 27, 0.92) !important;
+  color: #f4efe6 !important;
+  border-color: rgba(244, 239, 230, 0.14) !important;
+}
+.leaflet-control-zoom a:hover {
+  color: #c9a96e !important;
+  background: #1e1e25 !important;
+}
+.leaflet-control-attribution {
+  background: rgba(11, 11, 13, 0.72) !important;
+  color: #9a958c !important;
+  font-size: 10px !important;
+}
+.leaflet-control-attribution a {
+  color: #c9a96e !important;
+}
+.aavasa-price-marker {
+  background: rgba(22, 22, 27, 0.94);
+  border: 1px solid rgba(201, 169, 110, 0.65);
+  color: #f4efe6;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.6);
+  transition: transform 160ms ease, background 160ms ease, color 160ms ease;
+}
+.aavasa-price-marker.active {
+  background: #c9a96e;
+  color: #0b0b0d;
+  border-color: #dfc592;
+  transform: scale(1.1);
+}
