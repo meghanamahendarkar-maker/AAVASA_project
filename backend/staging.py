@@ -37,11 +37,11 @@ STYLE_PROMPTS: dict[str, str] = {
     "Luxury": (
         "opulent contemporary luxury style with plush cream and champagne upholstered furniture, "
         "brushed brass accents, honed travertine marble coffee table, sculptural warm lamps, "
-        "layered silk-wool area rug, tall indoor fiddle-leaf plant, refined framed gallery art, rich warm lighting"
+        "layered silk-wool area rug, tall indoor fiddle-leaf plant, refined subtle potted plant"
     ),
     "Minimalist": (
         "calm Japanese-inspired minimalist interior with low-profile warm ivory linen furniture, "
-        "uncluttered surfaces, pale oak accents, sheer linen curtains, soft natural shadows, "
+        "uncluttered surfaces, pale oak accents, soft neutral rug, "
         "single sculptural olive tree, serene monochrome ivory and taupe palette"
     ),
     "Scandinavian": (
@@ -51,18 +51,18 @@ STYLE_PROMPTS: dict[str, str] = {
     ),
     "Contemporary": (
         "sleek contemporary designer interior with crisp tailored silhouettes, "
-        "dark walnut and matte black bronze accents, subtle geometric textures, modern pendant lighting, "
-        "abstract minimalist wall art, balanced neutral tones"
+        "dark walnut and matte black bronze accents, subtle geometric textures, "
+        "minimal tabletop decor"
     ),
     "Bohemian": (
         "warm curated bohemian luxury interior with rattan and carved teak accents, "
         "layered terracotta, olive, and ivory textiles, vintage kilim rug, indoor monstera and trailing plants, "
-        "airy linen curtains, woven pendant lamp, organic textures"
+        "potted monstera plant"
     ),
     "Modern Classic": (
         "timeless modern classic interior with tailored tufted neutral upholstery, "
-        "rich walnut side tables, pleated champagne drapes, antique brass table lamps, "
-        "bordered wool area rug, symmetric framed artwork, refined elegance"
+        "rich walnut side tables, small antique brass table lamps, "
+        "bordered wool area rug, "
     ),
 }
 
@@ -77,13 +77,13 @@ STYLE_SUMMARIES: dict[str, str] = {
 
 ROOM_FURNITURE_HINTS: dict[str, str] = {
     "Bedroom": (
-        "dressed queen or king bed with upholstered headboard centered logically on the main solid wall, "
+        "dressed queen or king bed with upholstered "
         "matching nightstands with warm bedside lamps, soft area rug under bed, floor-length curtains "
         "framing existing windows without blocking them, framed artwork, potted plant"
     ),
     "Living Room": (
         "well-proportioned sofa or sectional, coffee table, accent armchair, large textured area rug, "
-        "side table with lamp, floor-length curtains if windows exist, tall indoor plant, subtle wall art, "
+        "side table with lamp, small floor lamp, one potted floor plant, "
         "keeping balcony glass, doors, and walkways completely open"
     ),
     "Kitchen": (
@@ -96,7 +96,7 @@ ROOM_FURNITURE_HINTS: dict[str, str] = {
     ),
     "Dining Room": (
         "refined wooden or marble dining table with 4 to 6 upholstered chairs scaled to the room, "
-        "minimal ceramic centerpiece, textured rug underneath, framed art on wall"
+        "minimal ceramic centerpiece, textured rug underneath, placed strictly on the open floor"
     ),
     "Balcony": (
         "compact woven outdoor lounge chairs, small round stone bistro table, ceramic planters with lush greenery, "
@@ -142,7 +142,7 @@ FURNISH_LEVELS: dict[str, dict[str, Any]] = {
     "full": {
         "label": "Full Makeover",
         "strength": 0.78,
-        "hint": "Fully furnish the entire empty room floor with a complete cohesive designer layout: primary furniture set, rug, lighting, curtains, wall art, coffee/side tables, and plants.",
+        "hint": "Fully furnish the entire empty room floor with a complete cohesive designer layout: primary furniture set, rug, lighting, coffee/side tables, floor lamp, and potted plant.",
     },
 }
 
@@ -562,13 +562,13 @@ def _generate_via_cloudflare_ai(
         else ""
     )
     prompt = (
-        f"Edit image 0: keep the EXACT same {room_type.lower()} architecture, walls, wall paint color, "
-        "floor tiles/wood, ceiling, ceiling lights, windows, window frames, doors, outdoor view, existing fixtures, "
-        "and exact camera angle/perspective completely UNCHANGED and in the EXACT same position (do NOT mirror, flip, or rebuild the room). "
-        f"Only place realistic, properly scaled {style} {room_type.lower()} furniture and decor neatly into the existing room: "
-        f"{level_cfg['hint']} {room_desc}. Style accents: {style_desc}. "
+        f"Edit image 0 by placing {style} {room_type.lower()} furniture directly onto the EXISTING empty floor surface ONLY: "
+        f"{level_cfg['hint']} {room_desc}. Material palette: {style_desc}. "
         f"{('User request: ' + note_clean + '. ') if note_clean else ''}"
-        f"{guard} Realistic contact shadows matching the room's natural light. Photorealistic, no text, no watermark."
+        "STRICT ARCHITECTURE LOCK: Do NOT alter, cover, replace, flip, mirror, or remove ANY walls, wall paint, "
+        "floor tiles/wood, ceiling, ceiling slats, speakers, ceiling lights, fireplace, TV, columns, doors, windows, "
+        "curved glass, or outdoor view. Do NOT add ANY curtains, drapes, blinds, paintings, framed wall art, hanging lamps, "
+        f"or new walls. {guard} Keep the entire background 100% pixel-identical to image 0 with natural floor contact shadows. No text, no watermark."
     )[:1800]
 
     png_bytes, out_w, out_h = _prepare_cf_flux2_input(img_bytes)
@@ -603,7 +603,12 @@ def _generate_via_cloudflare_ai(
                     return raw, ctype_r, label
         except urllib.error.HTTPError as exc:
             last_err = f"HTTP {exc.code}: {exc.read().decode('utf-8', errors='replace')[:200]}"
-            if exc.code in (401, 403, 429):
+            if exc.code == 429:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Daily free Cloudflare AI quota (10,000 Neurons) used up for today. Resets automatically at 5:30 AM IST — zero charges.",
+                )
+            if exc.code in (401, 403):
                 raise HTTPException(status_code=exc.code, detail=f"Cloudflare Workers AI error ({last_err})")
         except Exception as exc:
             last_err = str(exc)
