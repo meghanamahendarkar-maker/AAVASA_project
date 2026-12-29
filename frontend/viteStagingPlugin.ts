@@ -313,31 +313,96 @@ export function viteStagingPlugin(): Plugin {
             const style = STYLE_PROMPTS[body.style] ? body.style : 'Scandinavian';
             const img = await loadImageAsBase64(body.original_url);
 
-            // Option A (FREE): Dedicated AAVASA Google Colab T4 GPU (ControlNet Canny)
+            // Option A (FREE): Dedicated AAVASA Google Colab T4 GPU (RealVisXL v3 HD)
+            // Uses async job polling (/furnish-start -> /job/{id}) when available so
+            // Cloudflare's 100s timeout can NEVER kill a high-res 1080p HD render!
             if (colabUrl) {
-              const cResp = await fetch(`${colabUrl}/furnish`, {
+              const reqPayload = JSON.stringify({
+                image_base64: img.data,
+                mime_type: img.mime,
+                room_type: roomType,
+                style,
+                steps: 28,
+                strength: 0.60,
+                target_hd: 1920,
+              });
+
+              let cJson: { image_base64?: string; mime_type?: string; detail?: string } = {};
+
+              // Try async start endpoint first (zero 524 timeouts!)
+              const startResp = await fetch(`${colabUrl}/furnish-start`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  image_base64: img.data,
-                  mime_type: img.mime,
-                  room_type: roomType,
-                  style,
-                  steps: 36,
-                  strength: 0.60,
-                  target_hd: 1920,
-                }),
+                body: reqPayload,
               });
-              const cJson = (await cResp.json()) as {
-                image_base64?: string;
-                mime_type?: string;
-                detail?: string;
-              };
-              if (!cResp.ok || !cJson.image_base64) {
-                sendJson(res, cResp.ok ? 502 : cResp.status, {
-                  detail: cJson.detail || 'AAVASA Colab GPU server returned no image. Make sure the notebook is running.',
+
+              if (startResp.status !== 404) {
+                const startText = await startResp.text();
+                let startJson: { job_id?: string; detail?: string } = {};
+                try {
+                  startJson = JSON.parse(startText) as typeof startJson;
+                } catch {
+                  sendJson(res, 502, {
+                    detail: `Colab GPU returned unexpected HTTP ${startResp.status} starting job.`,
+                  });
+                  return;
+                }
+                if (!startResp.ok || !startJson.job_id) {
+                  sendJson(res, startResp.ok ? 502 : startResp.status, {
+                    detail: startJson.detail || 'Could not start Colab render job.',
+                  });
+                  return;
+                }
+
+                // Poll every 3s for up to 5 minutes
+                const deadline = Date.now() + 300_000;
+                while (Date.now() < deadline) {
+                  await new Promise((r) => setTimeout(r, 3000));
+                  const pollResp = await fetch(`${colabUrl}/job/${startJson.job_id}`);
+                  if (!pollResp.ok) continue;
+                  const job = (await pollResp.json()) as {
+                    status: 'queued' | 'running' | 'done' | 'error';
+                    result?: { image_base64?: string; mime_type?: string };
+                    error?: string;
+                  };
+                  if (job.status === 'done' && job.result?.image_base64) {
+                    cJson = job.result;
+                    break;
+                  }
+                  if (job.status === 'error') {
+                    sendJson(res, 500, { detail: job.error || 'Colab render failed.' });
+                    return;
+                  }
+                }
+                if (!cJson.image_base64) {
+                  sendJson(res, 504, { detail: 'Colab render timed out after 5 minutes.' });
+                  return;
+                }
+              } else {
+                // Fallback to synchronous /furnish
+                const cResp = await fetch(`${colabUrl}/furnish`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: reqPayload,
                 });
-                return;
+                const cText = await cResp.text();
+                try {
+                  cJson = JSON.parse(cText) as typeof cJson;
+                } catch {
+                  sendJson(res, 504, {
+                    detail:
+                      cResp.status === 524
+                        ? 'Colab GPU took over 100s (Cloudflare timeout). Run the updated Cell 5 in Colab for timeout-proof 1080p HD.'
+                        : `Colab GPU returned unexpected HTTP ${cResp.status}.`,
+                  });
+                  return;
+                }
+                if (!cResp.ok || !cJson.image_base64) {
+                  sendJson(res, cResp.ok ? 502 : cResp.status, {
+                    detail: cJson.detail || 'AAVASA Colab GPU server returned no image.',
+                  });
+                  return;
+                }
               }
               ensureDirs();
               const ext = extFromMime(cJson.mime_type || 'image/jpeg');
