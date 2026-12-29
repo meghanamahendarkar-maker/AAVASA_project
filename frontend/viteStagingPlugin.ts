@@ -103,7 +103,7 @@ function readBody(req: IncomingMessage): Promise<string> {
     let total = 0;
     req.on('data', (chunk: Buffer) => {
       total += chunk.length;
-      if (total > 20 * 1024 * 1024) {
+      if (total > 40 * 1024 * 1024) {
         reject(new Error('Payload too large'));
         req.destroy();
         return;
@@ -323,8 +323,9 @@ export function viteStagingPlugin(): Plugin {
                   mime_type: img.mime,
                   room_type: roomType,
                   style,
-                  steps: 32,
-                  strength: 0.62,
+                  steps: 36,
+                  strength: 0.60,
+                  target_hd: 1920,
                 }),
               });
               const cJson = (await cResp.json()) as {
