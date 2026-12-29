@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Activity,
@@ -8,6 +8,7 @@ import {
   FileText,
   LayoutDashboard,
   Plus,
+  RefreshCw,
   Search,
   ShieldCheck,
   Sparkles,
@@ -17,10 +18,39 @@ import {
 import { PortalShell } from '../components/PortalShell';
 import { VirtualStagingStudio } from '../components/VirtualStagingStudio';
 import { useApp } from '../context/AppContext';
+import { apiRequest } from '../lib/api';
 
 export function AdminPortalPage() {
-  const { properties, enquiries, auditLogs, usersList, reviewProperty, verifyBuilder, register, backendOnline, notify } = useApp();
+  const { properties, enquiries, auditLogs, usersList, reviewProperty, verifyBuilder, register, backendOnline, refreshData, notify } = useApp();
   const [activeTab, setActiveTab] = useState('overview');
+  const [refreshing, setRefreshing] = useState(false);
+  const [pendingStagings, setPendingStagings] = useState(0);
+  const [totalStagings, setTotalStagings] = useState(0);
+  const [lastUpdated, setLastUpdated] = useState<string>('');
+
+  const syncLiveStats = useCallback(async (showSpinner = false) => {
+    if (showSpinner) setRefreshing(true);
+    try {
+      await refreshData();
+      const stList = await apiRequest<Array<{ status: string }>>('/staging/list?include_pending=true').catch(() => []);
+      setTotalStagings(stList.length);
+      setPendingStagings(stList.filter((s) => s.status === 'pending').length);
+      setLastUpdated(new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+    } finally {
+      if (showSpinner) setRefreshing(false);
+    }
+  }, [refreshData]);
+
+  useEffect(() => {
+    void syncLiveStats(false);
+    const id = window.setInterval(() => void syncLiveStats(false), 15_000);
+    const onFocus = () => void syncLiveStats(false);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [syncLiveStats]);
   const [userFilter, setUserFilter] = useState<'all' | 'customer' | 'builder'>('all');
   const [verifiedFilter, setVerifiedFilter] = useState<'all' | 'verified' | 'pending'>('all');
   const [userSearch, setUserSearch] = useState('');
@@ -102,7 +132,7 @@ export function AdminPortalPage() {
   const items = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'queue', label: 'Review Queue', icon: ClipboardCheck, badge: pendingQueue.length },
-    { id: 'staging', label: 'AI Staging Review', icon: Sparkles },
+    { id: 'staging', label: 'AI Staging Review', icon: Sparkles, badge: pendingStagings },
     { id: 'users', label: 'Builder Approvals', icon: Users, badge: pendingBuilders.length },
     { id: 'audit', label: 'Audit Log', icon: FileText },
     { id: 'health', label: 'System Status', icon: Activity },
@@ -120,21 +150,50 @@ export function AdminPortalPage() {
           <h1 className="font-serif text-3xl text-ivory md:text-4xl">Platform Governance</h1>
           <p className="mt-1 text-xs text-stone">
             Listing verification, partner oversight, and transparent audit trail
+            {lastUpdated && <span className="ml-2 text-gold-light">· Live synced {lastUpdated}</span>}
           </p>
         </div>
-        <div className="inline-flex items-center gap-2 rounded-full border border-ivory/15 bg-surface px-3.5 py-1.5 text-xs text-ivory/90">
-          <span className={`h-2 w-2 rounded-full ${backendOnline ? 'bg-emerald-400' : 'bg-amber-400'}`} />
-          {backendOnline ? 'API & SQLite: Healthy' : 'Backend: Offline'}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void syncLiveStats(true)}
+            disabled={refreshing}
+            className="btn-ghost px-3 py-1.5 text-xs"
+            title="Refresh live counts from database"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 text-gold ${refreshing ? 'animate-spin' : ''}`} />
+            {refreshing ? 'Syncing…' : 'Refresh'}
+          </button>
+          <div className="inline-flex items-center gap-2 rounded-full border border-ivory/15 bg-surface px-3.5 py-1.5 text-xs text-ivory/90">
+            <span className={`h-2 w-2 rounded-full ${backendOnline ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+            {backendOnline ? 'API & SQLite: Healthy' : 'Backend: Offline'}
+          </div>
         </div>
       </div>
 
       {activeTab === 'overview' && (
         <div className="space-y-6">
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Kpi label="Total Listings" value={String(properties.length)} />
-            <Kpi label="Customers Stored" value={String(totalCustomers)} />
-            <Kpi label="Builders Stored" value={String(totalBuilders)} />
-            <Kpi label="Pending Builder Approvals" value={String(pendingBuilders.length).padStart(2, '0')} />
+            <Kpi
+              label="Total Listings"
+              value={String(properties.length)}
+              sub={`${properties.filter((p) => p.status === 'approved').length} live · ${pendingQueue.length} pending`}
+            />
+            <Kpi
+              label="Customers Stored"
+              value={String(totalCustomers)}
+              sub="Registered customer accounts"
+            />
+            <Kpi
+              label="Builders Stored"
+              value={String(totalBuilders)}
+              sub={`${pendingBuilders.length} pending verification`}
+            />
+            <Kpi
+              label="Pending Reviews"
+              value={String(pendingQueue.length + pendingBuilders.length + pendingStagings).padStart(2, '0')}
+              sub={`${pendingQueue.length} listings · ${pendingBuilders.length} builders · ${pendingStagings} AI staged (${totalStagings} total)`}
+            />
           </div>
 
           <div className="grid gap-6 lg:grid-cols-[1.45fr_1fr]">
@@ -424,11 +483,12 @@ export function AdminPortalPage() {
   );
 }
 
-function Kpi({ label, value }: { label: string; value: string }) {
+function Kpi({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
     <div className="glass-panel rounded-2xl p-5">
       <div className="text-xs text-stone">{label}</div>
       <div className="mt-1 font-serif text-3xl text-gold-light">{value}</div>
+      {sub && <div className="mt-1 text-[10px] text-stone/85">{sub}</div>}
     </div>
   );
 }

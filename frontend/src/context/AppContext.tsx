@@ -48,6 +48,7 @@ interface AppContextValue {
   reviewProperty: (id: number, status: 'approved' | 'action_required' | 'rejected', feedback?: string) => Promise<void>;
   verifyBuilder: (userId: number, approved: boolean) => Promise<void>;
   saveDesign: (d: Omit<SavedDesign3D, 'id' | 'is_demo'>) => Promise<void>;
+  refreshData: () => Promise<void>;
   refreshAll: () => Promise<void>;
 }
 
@@ -337,6 +338,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     celebrateGold();
   };
 
+  const refreshData = useCallback(async () => {
+    if (user) await loadUserScopedData(user);
+  }, [user, loadUserScopedData]);
+
   return (
     <AppContext.Provider
       value={{
@@ -371,6 +376,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         reviewProperty,
         verifyBuilder,
         saveDesign,
+        refreshData,
         refreshAll,
       }}
     >
