@@ -192,7 +192,7 @@ export function viteStagingPlugin(): Plugin {
               colab_configured: Boolean(colabUrl),
               gemini_configured: Boolean(apiKey),
               active_furnish_provider: colabUrl
-                ? 'AAVASA Colab T4 GPU (ControlNet Canny)'
+                ? 'AAVASA Colab T4 GPU (RealVisXL V5.0 + Depth ControlNet 1080p HD)'
                 : apiKey
                 ? 'Google Gemini Cloud (Nano Banana 2.1)'
                 : 'None (use Pair Photo)',
@@ -327,12 +327,18 @@ export function viteStagingPlugin(): Plugin {
                 target_hd: 1920,
               });
 
+              const tunnelHeaders = {
+                'Content-Type': 'application/json',
+                'bypass-tunnel-reminder': 'true',
+                'User-Agent': 'AAVASA-Node-Proxy',
+              };
+
               let cJson: { image_base64?: string; mime_type?: string; detail?: string } = {};
 
               // Try async start endpoint first (zero 524 timeouts!)
               const startResp = await fetch(`${colabUrl}/furnish-start`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: tunnelHeaders,
                 body: reqPayload,
               });
 
@@ -358,7 +364,12 @@ export function viteStagingPlugin(): Plugin {
                 const deadline = Date.now() + 300_000;
                 while (Date.now() < deadline) {
                   await new Promise((r) => setTimeout(r, 3000));
-                  const pollResp = await fetch(`${colabUrl}/job/${startJson.job_id}`);
+                  const pollResp = await fetch(`${colabUrl}/job/${startJson.job_id}`, {
+                    headers: {
+                      'bypass-tunnel-reminder': 'true',
+                      'User-Agent': 'AAVASA-Node-Proxy',
+                    },
+                  });
                   if (!pollResp.ok) continue;
                   const job = (await pollResp.json()) as {
                     status: 'queued' | 'running' | 'done' | 'error';
@@ -382,7 +393,7 @@ export function viteStagingPlugin(): Plugin {
                 // Fallback to synchronous /furnish
                 const cResp = await fetch(`${colabUrl}/furnish`, {
                   method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
+                  headers: tunnelHeaders,
                   body: reqPayload,
                 });
                 const cText = await cResp.text();
