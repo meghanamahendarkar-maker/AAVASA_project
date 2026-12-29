@@ -223,6 +223,20 @@ export function viteStagingPlugin(): Plugin {
             }
             const body = JSON.parse(await readBody(req)) as { image_url: string };
             const img = await loadImageAsBase64(body.image_url);
+            const analyzePrompt = [
+              'You are an expert real-estate architect identifying EMPTY or furnished indoor room photographs.',
+              'Inspect architectural and structural clues carefully. NEVER blindly guess Living Room for an empty room!',
+              'Room rules:',
+              '- Bedroom: compact or enclosed rectangular room, single or double standard window (not huge floor-to-ceiling sliding balcony doors), flush-mount dome light or ceiling fan, carpet/matte tile, wardrobe/closet doors or niche, single hinged bedroom door, bed/bedside wall outlets, or empty room framed like a bedroom.',
+              '- Living Room: noticeably wide/open-plan room, large sliding glass balcony doors or expansive panoramic windows, visible kitchen island/pass-through or entry hallway, recessed ceiling downlights across a broad ceiling, or higher TV/media wall outlets.',
+              '- Kitchen: cabinets, countertops, sink, backsplash, range hood, stove/hob.',
+              '- Bathroom: vanity, sink, mirror, shower/tub, toilet, wet-zone tiles.',
+              '- Dining Room: open space adjacent to kitchen with centered pendant/chandelier.',
+              '- Balcony: outdoor railing, exterior flooring, open sky/view.',
+              '- Study: very small nook/room with narrow window or built-in desk/shelf alcove.',
+              'Reply ONLY with raw JSON (no markdown): {"room_type":"Bedroom|Living Room|Kitchen|Bathroom|Dining Room|Balcony|Study","confidence":0-100,"reason":"one short architectural clue"}',
+            ].join('\n');
+
             const resp = await fetch(
               'https://generativelanguage.googleapis.com/v1beta/interactions',
               {
@@ -235,10 +249,7 @@ export function viteStagingPlugin(): Plugin {
                 body: JSON.stringify({
                   model: 'gemini-3.5-flash-lite',
                   input: [
-                    {
-                      type: 'text',
-                      text: 'Identify this indoor real-estate photograph room type. Reply with ONLY one exact label from: Bedroom, Living Room, Kitchen, Bathroom, Dining Room, Balcony, Study.',
-                    },
+                    { type: 'text', text: analyzePrompt },
                     { type: 'image', mime_type: img.mime, data: img.data },
                   ],
                 }),
@@ -250,10 +261,37 @@ export function viteStagingPlugin(): Plugin {
               return;
             }
             const outText = extractTextFromInteraction(json).trim();
+            let parsedRoom = '';
+            let confidence: number | null = null;
+            let reason = '';
+            try {
+              const cleaned = outText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+              const obj = JSON.parse(cleaned) as { room_type?: string; confidence?: number; reason?: string };
+              parsedRoom = obj.room_type || '';
+              confidence = typeof obj.confidence === 'number' ? obj.confidence : null;
+              reason = obj.reason || '';
+            } catch {
+              parsedRoom = outText;
+            }
+            const lowerCandidate = parsedRoom.toLowerCase();
             const match = Object.keys(ROOM_FURNITURE_HINTS).find((r) =>
-              outText.toLowerCase().includes(r.toLowerCase()),
-            );
-            sendJson(res, 200, { room_type: match || 'Living Room', raw: outText });
+              lowerCandidate.includes(r.toLowerCase()),
+            ) || (/\b(master|guest|bed|suite|sleeping)\b/i.test(outText) ? 'Bedroom' : undefined);
+            if (!match) {
+              sendJson(res, 200, {
+                room_type: null,
+                confidence: null,
+                reason: 'Could not determine room type automatically — please pick it manually.',
+                raw: outText,
+              });
+              return;
+            }
+            sendJson(res, 200, {
+              room_type: match,
+              confidence,
+              reason,
+              raw: outText,
+            });
             return;
           }
 
@@ -285,6 +323,8 @@ export function viteStagingPlugin(): Plugin {
                   mime_type: img.mime,
                   room_type: roomType,
                   style,
+                  steps: 32,
+                  strength: 0.62,
                 }),
               });
               const cJson = (await cResp.json()) as {

@@ -53,6 +53,7 @@ export function VirtualStagingStudio({
   const [selectedPhotoIdx, setSelectedPhotoIdx] = useState(0);
   const [selectedStyle, setSelectedStyle] = useState<string>('Scandinavian');
   const [roomTypesByUrl, setRoomTypesByUrl] = useState<Record<string, string>>({});
+  const [roomReasonByUrl, setRoomReasonByUrl] = useState<Record<string, string>>({});
   const [items, setItems] = useState<StagingItem[]>([]);
   const [configured, setConfigured] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -105,27 +106,40 @@ export function VirtualStagingStudio({
     setSliderPct(pct);
   };
 
-  const handleAutoDetect = async () => {
-    if (!activePhotoUrl) return;
+  const handleAutoDetect = async (): Promise<string | null> => {
+    if (!activePhotoUrl) return null;
     setDetecting(true);
-    setStatusMsg('Detecting room type via cloud AI…');
+    setStatusMsg('Analyzing architectural room clues via cloud AI…');
     try {
       const res = await fetch('/api/staging/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ image_url: activePhotoUrl }),
       });
-      const json = (await res.json()) as { room_type?: string; detail?: string };
+      const json = (await res.json()) as {
+        room_type?: string | null;
+        confidence?: number | null;
+        reason?: string;
+        detail?: string;
+      };
       if (!res.ok) throw new Error(json.detail || 'Could not detect room type');
       if (json.room_type) {
         setRoomTypesByUrl((prev) => ({ ...prev, [activePhotoUrl]: json.room_type! }));
-        setStatusMsg(`Detected: ${json.room_type}`);
-        onNotify?.(`Detected room type: ${json.room_type}`);
+        const info = `${json.room_type}${json.confidence != null ? ` (${json.confidence}%)` : ''}${json.reason ? ` — ${json.reason}` : ''}`;
+        setRoomReasonByUrl((prev) => ({ ...prev, [activePhotoUrl]: info }));
+        setStatusMsg(`Detected: ${info}`);
+        onNotify?.(`Detected: ${json.room_type}`);
+        return json.room_type;
       }
+      const fallbackMsg = json.reason || 'Room type unclear — please select it manually.';
+      setStatusMsg(fallbackMsg);
+      onNotify?.(fallbackMsg, 'info');
+      return null;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Room detection failed';
       setStatusMsg(msg);
       onNotify?.(msg, 'danger');
+      return null;
     } finally {
       setDetecting(false);
     }
@@ -134,7 +148,13 @@ export function VirtualStagingStudio({
   const handleGenerate = async () => {
     if (!activePhotoUrl) return;
     setGenerating(true);
-    setStatusMsg(`Generating ${selectedStyle} ${activeRoomType} via Google Gemini Cloud…`);
+    let roomToUse = roomTypesByUrl[activePhotoUrl] || items.find((i) => i.original_url === activePhotoUrl)?.room_type;
+    if (!roomToUse && configured) {
+      const detected = await handleAutoDetect();
+      roomToUse = detected || activeRoomType;
+    }
+    roomToUse = roomToUse || activeRoomType;
+    setStatusMsg(`Generating ${selectedStyle} ${roomToUse} via cloud GPU…`);
     try {
       const res = await fetch('/api/staging/furnish', {
         method: 'POST',
@@ -142,7 +162,7 @@ export function VirtualStagingStudio({
         body: JSON.stringify({
           property_id: property.id,
           original_url: activePhotoUrl,
-          room_type: activeRoomType,
+          room_type: roomToUse,
           style: selectedStyle,
           auto_approve: mode === 'admin',
         }),
@@ -270,29 +290,27 @@ export function VirtualStagingStudio({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {mode !== 'customer' && (
-              <>
-                <select
-                  value={activeRoomType}
-                  onChange={(e) =>
-                    setRoomTypesByUrl((prev) => ({ ...prev, [activePhotoUrl]: e.target.value }))
-                  }
-                  className="rounded-lg border border-ivory/15 bg-[#16161D] px-2.5 py-1.5 text-[11px] text-ivory outline-none"
-                >
-                  {ROOM_TYPES.map((rt) => (
-                    <option key={rt} value={rt}>{rt}</option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={handleAutoDetect}
-                  disabled={detecting}
-                  className="btn-ghost px-3 py-1.5 text-[11px]"
-                >
-                  {detecting ? 'Detecting…' : 'Detect Room'}
-                </button>
-              </>
-            )}
+            <select
+              value={activeRoomType}
+              onChange={(e) => {
+                setRoomTypesByUrl((prev) => ({ ...prev, [activePhotoUrl]: e.target.value }));
+                setRoomReasonByUrl((prev) => ({ ...prev, [activePhotoUrl]: `Manually set to ${e.target.value}` }));
+              }}
+              className="rounded-lg border border-ivory/15 bg-[#16161D] px-2.5 py-1.5 text-[11px] text-ivory outline-none"
+              title="Detected or selected room type"
+            >
+              {ROOM_TYPES.map((rt) => (
+                <option key={rt} value={rt}>{rt}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={handleAutoDetect}
+              disabled={detecting}
+              className="btn-ghost px-3 py-1.5 text-[11px]"
+            >
+              {detecting ? 'Detecting…' : 'Detect Room'}
+            </button>
 
             <button
               type="button"
@@ -325,6 +343,12 @@ export function VirtualStagingStudio({
             )}
           </div>
         </div>
+
+        {roomReasonByUrl[activePhotoUrl] && (
+          <div className="text-[10px] text-gold-light">
+            AI Room Check: {roomReasonByUrl[activePhotoUrl]}
+          </div>
+        )}
 
         {/* Original Room Thumbnails */}
         <div className="flex gap-2 overflow-x-auto pb-1">
@@ -366,12 +390,12 @@ export function VirtualStagingStudio({
         onTouchMove={(e) => updateSliderFromClientX(e.touches[0].clientX)}
         className="relative h-[400px] w-full select-none overflow-hidden bg-black md:h-[460px]"
       >
-        {/* Base Layer: Original Empty Room */}
+        {/* Base Layer: Original Empty Room (exact matching framing with AI output) */}
         <img
           src={activePhotoUrl}
           alt="Original room photograph"
           draggable={false}
-          className="h-full w-full object-contain md:object-cover"
+          className="h-full w-full object-contain"
         />
 
         {/* Overlay Layer: AI-Furnished Room (Clipped Right Half) */}
@@ -385,7 +409,7 @@ export function VirtualStagingStudio({
                 src={activeStaged.furnished_url}
                 alt={`${selectedStyle} furnished preview`}
                 draggable={false}
-                className="h-full w-full object-contain md:object-cover"
+                className="h-full w-full object-contain"
               />
             </div>
 
